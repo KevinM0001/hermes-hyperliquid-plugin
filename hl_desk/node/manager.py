@@ -106,10 +106,11 @@ class NodeManager:
                 t["stop"].set()
 
     # --- demand (handoff 1d step 7) ------------------------------------------------
-    def panel_seen(self, market: str | None) -> None:
-        """A node panel is on screen with this market open (from the dashboard's poll; any thread)."""
+    def panel_seen(self, market: str | None, tab: str | None = None, changed: bool = False) -> None:
+        """A node panel is on screen with this market open (from the dashboard's poll; any thread): the tab's id and
+        whether the user chose the market on that tab decide which tab holds the relay's one full market (Demand)."""
         if self.demand is not None:
-            self.demand.panel(market)
+            self.demand.panel(market, tab=tab, changed=changed)
 
     def lease(self, market: str | None) -> dict | None:
         """A tool call needs this market's node data now (on the loop). Served by the panel subscription when that
@@ -245,8 +246,11 @@ class NodeManager:
     def views(self, now_wall_ms: int, now_mono_ns: int) -> dict:
         out = {}
         feed_is_replay = self.live is not None and self.live.mode == "REPLAY"
+        # The demand's status, read once per build: a market the relay sends as executions only is worded from the
+        # market the plugin wants in full and the tabs it knows (a switch pending, or another tab holding the view).
+        demand = self.demand.status(time.monotonic()) if self.demand is not None else None
         for m in self.markets:
-            live = (panels.market_view(self.client_for(m), m, self.opts, now_wall_ms, now_mono_ns)
+            live = (panels.market_view(self.client_for(m), m, self.opts, now_wall_ms, now_mono_ns, demand)
                     if self.live is not None and not feed_is_replay else None)
             if feed_is_replay:
                 live = {"available": False, "reason": "the configured node_feed serves a REPLAY, shown in the replay area "

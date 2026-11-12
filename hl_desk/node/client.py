@@ -73,6 +73,9 @@ NS = 1_000_000_000
 # Families delivered only with a market's full data. A relay's executions view (profile hl-relay-2) carries the flow
 # family alone (execs and watermark lines), with `filtered` ranges for everything else.
 FULL_ONLY = ("book", "triggers", "depth", "bands")
+# The reason kept on the full-data families of a market the relay sends as executions only. The panels serve it with
+# the market held in full named and what to do (panels.execs_only_reason); the prefix "executions only:" is the pin.
+EXECS_ONLY_REASON = "executions only: the relay sends another market in full"
 WAITING_REASON = "connected, but the relay has no feed from the node right now (it is waiting for its publisher)"
 BOOK_FIELDS = ["oid", "side", "px", "sz", "user", "time_ms"]
 TRIG_FIELDS = ["oid", "side", "kind", "trigger_px", "sz", "position_tpsl", "user", "time_ms"]
@@ -404,18 +407,24 @@ class FeedClient:
                 if not isinstance(info, dict):
                     continue
                 start = info.get("start_seq")
+                view = None
                 if relay_views:
                     view = info.get("view") if info.get("view") in ("full", "execs") else "full"
                     self.views[m] = view
-                    if view == "execs":
-                        self._full_data_lost(mf, "executions only: this market isn't the open one")
-                if info.get("snapshot") == "resumed" and mf.last_seq is not None and start == mf.last_seq + 1:
-                    continue        # an honoured resume continues with nothing lost
-                if mf.last_seq is not None:
-                    self._invalidate_market(mf, f"reconnected without a resume ({info.get('snapshot')})")
-                mf.expected_start = start
-                mf.last_seq = (start - 1) if isinstance(start, int) else None
-                mf.run_start = start
+                resumed = info.get("snapshot") == "resumed" and mf.last_seq is not None and start == mf.last_seq + 1
+                if not resumed:     # an honoured resume continues with nothing lost
+                    if mf.last_seq is not None:
+                        self._invalidate_market(mf, f"reconnected without a resume ({info.get('snapshot')})")
+                    mf.expected_start = start
+                    mf.last_seq = (start - 1) if isinstance(start, int) else None
+                    mf.run_start = start
+                if view == "execs":
+                    # After the reconnect's own invalidation, so the full-data families of a market this connection
+                    # sends as executions only keep the "executions only:" reason the panels reword (release 1.0.1:
+                    # marked before it, a market that had data before the drop read "reconnected without a resume"
+                    # on its cards after every reconnect while the strip named the market held in full). The flow
+                    # family keeps the reconnect's reason: its window did lose the gap.
+                    self._full_data_lost(mf, EXECS_ONLY_REASON)
             for m in (obj.get("unknown_markets") or []):
                 # A producer without position streams lists the name as unknown: this feed carries no positions.
                 if isinstance(m, str) and m.endswith(OWNER_POS_SUFFIX) and m[:-len(OWNER_POS_SUFFIX)] in self.markets:
@@ -545,7 +554,7 @@ class FeedClient:
             self._restart_full(mf, obj.get("start_seq"), "switched to full data: restarting from a snapshot")
         elif view == "execs":
             self.views[mf.market] = "execs"
-            self._full_data_lost(mf, "executions only: this market isn't the open one")
+            self._full_data_lost(mf, EXECS_ONLY_REASON)
         else:
             self.views.pop(mf.market, None)
             self._invalidate_market(mf, "view: not subscribed")

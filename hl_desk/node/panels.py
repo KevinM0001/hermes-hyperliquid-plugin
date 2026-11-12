@@ -22,7 +22,7 @@ from .taker_flow import INTERVAL_MS as TAKER_FLOW_INTERVAL_MS, TakerFlowState, b
 from .transport import source_label
 from .triggers import (CENSUS_EXCLUSIONS, EST_COUNTED_NEARER, EST_MISSING, EST_NOT_YET, MAP_PLAUSIBLE_RATIO, category, census,
                        estimates)
-from .proto import dec, fmt, num
+from .proto import OWNER_POS_SUFFIX, dec, fmt, num
 from ..util import iso_ms, median
 
 # The family states that withhold what is built on the family (Kevin, Nov 10): INVALID and UNKNOWN, besides having
@@ -354,9 +354,50 @@ def provenance(client, market: str) -> dict:
             "stream": client.stream_label(), "market": market, "protocol": "l4-livefeed v2 (document revision 2.2)"}
 
 
-def families(client, market: str, now_wall_ms=None, now_mono_ns=None) -> dict:
+EXECS_ONLY_PREFIX = "executions only:"
+
+
+def execs_only_reason(client, market: str, demand: dict | None = None) -> str:
+    """The reason served for the full-data families of a market a relay sends as executions only: the relay sends one
+    market in full per connection, and the plugin chooses it among the dashboard tabs on screen (demand: the status
+    of hl_desk/node/demand.py, `full_market` the market it wants in full and `tabs.on_full` how many tabs show it).
+    Composed when served, from that choice and the relay's views at that moment (the client keeps the short form,
+    client.EXECS_ONLY_REASON), so the user reads what is true now: the plugin wants this market and the switch is
+    pending (within a few seconds after a click, `full_by_click`; within 15 s of the last switch when the tabs'
+    polls chose it); another tab holds the full market, and what to do; no dashboard tab is open and the executions
+    flow for the alerts alone; or, without a choice to go by, which market the relay sends in full."""
+    full_now = [m for m, v in client.views.items() if v == "full" and not m.endswith(OWNER_POS_SUFFIX)]
+    current = full_now[0] if full_now else None
+    wanted = demand.get("full_market") if isinstance(demand, dict) else None
+    tabs = (demand.get("tabs") or {}) if isinstance(demand, dict) else {}
+    on_full, count = tabs.get("on_full") or 0, tabs.get("count") or 0
+    if wanted == market:
+        wait = "a few seconds" if demand.get("full_by_click") else "within 15 s"
+        return f"{EXECS_ONLY_PREFIX} switching the relay's full view to {market} ({wait})"
+    if wanted is not None and on_full and count > on_full:
+        # A tab seen within the linger shows the full market and another tab shows something else: whoever reads
+        # this market's view, the full market is held by a tab other than theirs.
+        return (f"{EXECS_ONLY_PREFIX} the relay sends one market in full and {wanted} holds it (another dashboard tab); "
+                f"open {market} in full here (its market button, or the node feed card's button) or close the other tab")
+    if wanted is None and not count and isinstance(demand, dict):
+        # No tab seen within the linger: nothing is wanted in full and no switch is pending; the executions keep
+        # flowing for the background alerts (without them the connection closes and nothing is served from it).
+        return (f"{EXECS_ONLY_PREFIX} no dashboard tab is open, so the relay sends executions only for alerts; open a "
+                "node panel to get this market in full")
+    held = wanted or current
+    if held:
+        return (f"{EXECS_ONLY_PREFIX} the relay sends one market in full and {held} holds it; open {market} here to "
+                "take the full view")
+    return (f"{EXECS_ONLY_PREFIX} the relay sends one market in full and a switch is under way; open {market} here to "
+            "take the full view")
+
+
+def families(client, market: str, now_wall_ms=None, now_mono_ns=None, demand: dict | None = None) -> dict:
     out = {f: client.family_status(market, f, now_wall_ms, now_mono_ns)
            for f in ("book", "triggers", "depth", "bands", "flow")}
+    for st in out.values():
+        if st.get("state") == "INVALID" and str(st.get("reason") or "").startswith(EXECS_ONLY_PREFIX):
+            st["reason"] = execs_only_reason(client, market, demand)
     mf = client.markets.get(market)
     if mf is not None and (mf.opos.offered or mf.opos.unavailable):
         # The owner position stream (PROTOCOL.md 4.8) once the handshake named it: its family, or why the feed has none.
@@ -1110,9 +1151,11 @@ def thinning(mf, depth: dict | None = None) -> dict:
             **sides}
 
 
-def market_view(client, market: str, opts: dict, now_wall_ms=None, now_mono_ns=None) -> dict:
+def market_view(client, market: str, opts: dict, now_wall_ms=None, now_mono_ns=None, demand: dict | None = None) -> dict:
+    """One market's node view. `demand` is the relay demand's status (which market the plugin wants in full and the
+    dashboard tabs it knows), read only for the wording of a market sent as executions only."""
     mf = client.markets.get(market)
-    fam = families(client, market, now_wall_ms, now_mono_ns)
+    fam = families(client, market, now_wall_ms, now_mono_ns, demand)
     base = {"provenance": provenance(client, market), "families": fam,
             "delay": node_delay(client, market, now_mono_ns),
             "connection": dict(client.connection),

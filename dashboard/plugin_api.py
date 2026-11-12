@@ -109,24 +109,48 @@ def _deck_summary(snap: dict) -> dict:
     return out
 
 
+def _tab_id(tab: str | None) -> str | None:
+    """The tab's own id as the poll sends it (letters, digits, - and _, at most 40), or None."""
+    if isinstance(tab, str) and 0 < len(tab) <= 40 and all(c.isalnum() or c in "-_" for c in tab):
+        return tab
+    return None
+
+
+def _full_market(snap: dict) -> str | None:
+    """The market the relay sends in full as of this snapshot (node_status.live.relay.demand.full_market), or None."""
+    try:
+        full = snap["node_status"]["live"]["relay"]["demand"]["full_market"]
+    except (KeyError, TypeError):
+        return None
+    return full if isinstance(full, str) else None
+
+
 @router.get("/snapshot")
 async def get_snapshot(market: str | None = Query(default=None), snapshot_id: str | None = Query(default=None),
-                       node: str | None = Query(default=None)):
+                       node: str | None = Query(default=None), tab: str | None = Query(default=None),
+                       changed: str | None = Query(default=None)):
     snap, err = await _snapshot(snapshot_id)
-    if node == "visible" and snap is not None:
-        # The tab polls only while it is visible: node data from a relay flows while a node panel is on screen and
-        # for 60 s after (handoff 1d step 7). Off the loop, like every runtime call.
-        names_ = snap.get("markets") or {}
-        open_market = market if market in names_ else (sorted(names_)[0] if names_ else None)
-        rt_mod = await _engine_async("runtime")
-        if rt_mod is not None:
-            await asyncio.to_thread(rt_mod.get_runtime().node_panel, open_market)
     if snap is None:
         rt_mod = await _engine_async("runtime")
         status = await asyncio.to_thread(rt_mod.get_runtime().status) if rt_mod else None
         return {"ok": False, "error": err, "runtime": status}
     names = sorted(snap["markets"])
-    chosen = market if market in snap["markets"] else (names[0] if names else None)
+    default = names[0] if names else None
+    if node == "visible":
+        # A visible poll without a market (a tab's first poll with nothing kept, or an older bundle's tab) is answered
+        # with the market the relay sends in full as of this snapshot, when there is one, never the first by name: the
+        # tab adopts the answer and reports it from its next poll, so it never drags the full view to the default.
+        full = _full_market(snap)
+        if full in snap["markets"]:
+            default = full
+    chosen = market if market in snap["markets"] else default
+    if node == "visible":
+        # The tab polls only while it is visible: node data from a relay flows while a node panel is on screen and
+        # for 60 s after (handoff 1d step 7). The poll names its tab and says when the user chose the market there
+        # (changed=1), which decides which tab holds the relay's one full market. Off the loop, like every runtime call.
+        rt_mod = await _engine_async("runtime")
+        if rt_mod is not None:
+            await asyncio.to_thread(rt_mod.get_runtime().node_panel, chosen, _tab_id(tab), changed == "1")
     return {
         "ok": True,
         "snapshot_id": snap["snapshot_id"], "built_at": snap["built_at"], "built_at_ms": snap["built_at_ms"],

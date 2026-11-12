@@ -239,7 +239,9 @@ class Runtime:
             if node is None:
                 return {"ok": False, "error": "the collector isn't running"}
             if op == "node_panel":
-                node.panel_seen(req.get("market") if isinstance(req.get("market"), str) else None)
+                node.panel_seen(req.get("market") if isinstance(req.get("market"), str) else None,
+                                tab=req.get("tab") if isinstance(req.get("tab"), str) else None,
+                                changed=bool(req.get("changed")))
                 return {"ok": True}
             if op == "node_lease":
                 return {"ok": True, "lease": node.lease(req.get("market"))}
@@ -251,13 +253,14 @@ class Runtime:
         return {"ok": False, "error": f"unknown request {op!r}"}
 
     # --- node data on demand from a relay (handoff 1d step 7) -------------------------
-    def node_panel(self, market: str | None) -> None:
-        """A node panel is on screen with this market open (the dashboard's visible poll). Never raises."""
+    def node_panel(self, market: str | None, tab: str | None = None, changed: bool = False) -> None:
+        """A node panel is on screen with this market open (the dashboard's visible poll, with the tab's id and
+        whether the user chose the market on that tab). Never raises."""
         try:
             if self._own():
-                self.collector.node.panel_seen(market)
+                self.collector.node.panel_seen(market, tab=tab, changed=changed)
             else:
-                self._ask({"op": "node_panel", "market": market})
+                self._ask({"op": "node_panel", "market": market, "tab": tab, "changed": bool(changed)})
         except Exception:
             pass
 

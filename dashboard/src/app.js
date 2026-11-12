@@ -631,7 +631,7 @@
             const pressed = name === props.selected;
             return h("button", {
               key: name, type: "button", className: cx("hd-market", pressed && "hd-market-on"),
-              "aria-pressed": pressed ? "true" : "false", onClick: function () { props.onMarket(name); }
+              "aria-pressed": pressed ? "true" : "false", onClick: function () { props.onMarket(name, true); }
             }, name);
           }) : h("span", { className: "hd-dim" }, "no markets in the snapshot")),
         h("div", { className: "hd-head-right" },
@@ -1574,6 +1574,45 @@
         props.aged ? "Snapshot on screen: " + props.aged : ""));
   }
 
+  // Which market the relay sends in full (release 1.0.1): one per connection, chosen by the plugin among the dashboard
+  // tabs it has seen (the tab last clicked holds it; otherwise it stays while a tab shows it; hl_desk/node/demand.py).
+  // A tab showing another market gets that market's executions only: the line names the full market and offers to
+  // take the full view here. A click is followed within a few seconds; a change the tabs made by themselves (the
+  // tab holding the view closed or expired) waits up to 15 s after the last switch, and the line says which wait
+  // applies (full_by_click). With no full market (no tab seen within the linger names one) it claims no switch. The
+  // line reads the same demand status the cards' reasons are worded from, so the two never disagree. Nothing is
+  // decided in the tab.
+  function FullMarketLine(props) {
+    const relay = props.live ? props.live.relay : null;
+    const d = relay ? relay.demand : null;
+    if (!d) return null;
+    const full = d.full_market || null;
+    const here = props.market;
+    const mine = relay.views ? relay.views[here] : null;
+    const tabs = d.tabs || {};
+    const n = isNum(tabs.count) ? tabs.count : null;
+    const connected = props.conn === "connected";
+    const claim = props.onClaim ? h("button", { type: "button", className: "hd-btn hd-btn-xs", onClick: function () { props.onClaim(here); } },
+      "Open " + here + " in full here") : null;
+    let note = null;
+    if (connected && full === here && mine !== "full") {
+      // The plugin wants this market in full and the relay has yet to follow (the cards say the same meanwhile).
+      note = h("span", { className: "hd-dim" }, "switching the relay's full view to " + here + (d.full_by_click ? " (a few seconds)" : " (within 15 s)"));
+    } else if (connected && full && full !== here && mine !== "full" && isNum(tabs.on_full) && tabs.on_full > 0 &&
+               isNum(tabs.count) && tabs.count > tabs.on_full) {
+      note = h("span", { className: "hd-tone-text-warn" },
+        "the relay sends one market in full and " + full + " holds it (another dashboard tab); ", claim, " or close the other tab");
+    } else if (connected && full && full !== here && mine !== "full") {
+      note = h("span", { className: "hd-tone-text-warn" }, "the relay sends one market in full and " + full + " holds it; ", claim);
+    }
+    return h("div", { className: "hd-nodestrip-line hd-small" },
+      h("span", { className: "hd-prov-item", title: "the market the plugin has the relay send in full (a click is followed within a few seconds, a change the tabs made by themselves within 15 s); every market's executions flow beside it" },
+        "full market " + (full || "none")),
+      n !== null && n > 1 ? h("span", { className: "hd-prov-item", title: "the dashboard tabs whose visible poll the plugin has seen in the last 60 s, and the markets they show; each page load counts as a tab of its own, so a duplicated tab is a second tab and a reloaded page's old record (on the same market) counts until it expires, 60 s after its last poll" },
+        n + " dashboard tabs seen in the last minute (" + (tabs.markets || []).join(", ") + ")") : null,
+      note);
+  }
+
   function NodeStrip(props) {
     const ns = props.ns;
     const v = props.v;
@@ -1597,6 +1636,7 @@
           : h(Unavailable, { reason: (v && !nodeOn(v) && v.reason) || (ns ? NO_NODE : "needs node mode: the node status isn't in this snapshot") })),
       // The node feed's delay (the latest watermark's age, 5 s average): in this strip since Nov 9, no longer a bar of its own.
       h(DelayBar, { delay: props.delay, nodeOn: true, conn: cstate }),
+      h(FullMarketLine, { live: live, market: props.market, conn: cstate, onClaim: props.onClaim }),
       live && v && v.available === false ? h("div", { className: "hd-small" }, h(Unavailable, { reason: props.market + ": " + v.reason })) : null,
       rep ? h("div", { className: "hd-nodestrip-line hd-small" },
         h(ModeBadge, { mode: "REPLAY" }),
@@ -5153,8 +5193,39 @@
     return [open, toggle];
   }
 
+  // The market this tab shows, kept in the tab's session storage for this profile (release 1.0.1): a reload comes
+  // back on the same market and reports it from its first poll, so the relay's full view stays where it was (a
+  // reloaded page used to come back on the default market, read "another dashboard tab" holds the view, its own
+  // old record, and wait a minute for the full view). A duplicated tab copies it and starts on the same market,
+  // which is harmless. Guarded: a blocked storage leaves the first poll without a market, and the plugin answers it
+  // with the market the relay sends in full. Nothing but the market is kept here (the tab id never is, see below).
+  const HD_MARKET_KEY = "hyperliquid-desk.market:" + HD_PROFILE;
+  function keptMarket() {
+    try { return window.sessionStorage.getItem(HD_MARKET_KEY) || null; } catch (e) { return null; }
+  }
+  function keepMarket(name) {
+    try { if (name) window.sessionStorage.setItem(HD_MARKET_KEY, name); } catch (e) { /* storage blocked */ }
+  }
+
+  // One id per page load, kept in memory only. Never in session storage: a browser copies that to a duplicated tab
+  // (and to a window opened without noopener), so two tabs would share one id and one record in the plugin, and the
+  // relay's full view would alternate between them. The visible poll carries the id, so the plugin keeps the market
+  // each tab shows and gives the relay's one full market to the tab last clicked instead of the tab that polled last
+  // (release 1.0.1; hl_desk/node/demand.py). A reload is a new id: the page's old record, with the same market (kept
+  // above), expires a minute after its last poll, and meanwhile the full market stays where it is while any record
+  // shows it. A duplicated tab is a tab of its own.
+  let tabIdCache = null;
+  function tabId() {
+    if (tabIdCache) return tabIdCache;
+    let id = null;
+    try { if (window.crypto && typeof window.crypto.randomUUID === "function") id = window.crypto.randomUUID(); } catch (e) { id = null; }
+    if (!id) id = "t" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    tabIdCache = id;
+    return id;
+  }
+
   function AppInner() {
-    const [market, setMarket] = useState(null);
+    const [market, setMarket] = useState(keptMarket);   // the market kept in this tab's session storage, else none yet
     // Two pages since Nov 10 (Kevin: one long page floods the reader): Desk, the public reading of the market, and
     // Node, the engine's order-level products. The choice lives in the URL hash (#node) so a link keeps it.
     // The host may rewrite the URL while it routes, so the choice is also kept in this browser's local storage.
@@ -5187,7 +5258,8 @@
     const [drill, setDrill] = useState(null);
     const [replayBusy, setReplayBusy] = useState(null);
     const [replayAct, setReplayAct] = useState(null);
-    const marketRef = useRef(null);
+    const marketRef = useRef(market);
+    const chosen = useRef(false);   // the user chose a market on this tab (or brought it back on screen) and no poll has told the plugin yet (changed=1)
     const inflight = useRef(false);
     const alive = useRef(false);
     const newest = useRef({});
@@ -5199,14 +5271,20 @@
       if (inflight.current && !force) return;
       inflight.current = true;
       const asked = marketRef.current;
+      const claimed = chosen.current;
       // node=visible: this poll comes from a visible tab, so node data from a relay keeps flowing for its open market
-      // (it stops 60 s after the last such poll: handoff 1d step 7). The tab never polls while hidden.
-      const url = API + "/snapshot?node=visible" + (asked ? "&market=" + encodeURIComponent(asked) : "");
+      // (it stops 60 s after the last such poll: handoff 1d step 7). The tab never polls while hidden. tab= names this
+      // tab and changed=1 says the user chose the market here, or brought this tab back on screen, since the last poll
+      // that said so: that is what gives this tab the relay's one full market when another tab shows a different
+      // market (hl_desk/node/demand.py). The first poll after a load carries the market kept for this tab.
+      const url = API + "/snapshot?node=visible" + "&tab=" + encodeURIComponent(tabId()) +
+        (asked ? "&market=" + encodeURIComponent(asked) : "") + (claimed ? "&changed=1" : "");
       const requestedPerf = performance.now();
       SDK.fetchJSON(url).then(function (data) {
         if (!alive.current) return;
         if (marketRef.current !== null && asked !== marketRef.current) return; // answer for an earlier selection
         if (data && data.ok === true) {
+          if (claimed) chosen.current = false;   // the plugin has the choice; a failed poll keeps it for the next one
           const name = data.market ? data.market.market : "";
           const prev = newest.current[name];
           if (isNum(prev) && isNum(data.built_at_ms) && data.built_at_ms < prev) return; // an older answer arriving late
@@ -5223,9 +5301,12 @@
           setGap(null);
           setPollErr(null);
           setLastOkAt(Date.now());
-          if (marketRef.current === null && name) {
+          if (name && marketRef.current !== name) {
+            // The first poll before a choice (answered with the market the relay sends in full, else the first by
+            // name), or a kept market the deck no longer follows: this tab shows what the plugin answered.
             marketRef.current = name;
             setMarket(name);
+            keepMarket(name);
           }
         } else if (shown.current) {
           // No current snapshot while one is on screen (Kevin, Nov 10): the screen freezes and keeps what it has;
@@ -5268,9 +5349,17 @@
       alive.current = true;
       poll(true);
       const id = setInterval(poll, POLL_MS);
+      let hiddenAt = 0;
       function onVis() {
         setHidden(document.hidden);
-        if (!document.hidden) poll(true);
+        if (document.hidden) { hiddenAt = Date.now(); return; }
+        // Back on screen after a while: a user action, like a click. The next poll says changed=1 once, so this tab
+        // takes the relay's one full market and the switch follows within a few seconds, not up to 15 s (a tab
+        // back 60 to 75 s after it was hidden, with node_alerts keeping the executions, used to wait the long
+        // spacing). A quick alt-tab (under 30 s away) claims nothing, so two tabs on different markets in one
+        // window don't move the full view back and forth with every return.
+        if (hiddenAt && Date.now() - hiddenAt > 30000) chosen.current = true;
+        poll(true);
       }
       document.addEventListener("visibilitychange", onVis);
       return function () {
@@ -5280,10 +5369,15 @@
       };
     }, [poll]);
 
-    function chooseMarket(name) {
-      if (name === marketRef.current) return;
+    // The user's choice of market on this tab. With claim, the market already shown is chosen again: the next poll
+    // says changed=1 and this tab takes the relay's one full market from another tab (the header's market button and
+    // the node feed card's "Open ... in full here" button; a watch row's click only selects).
+    function chooseMarket(name, claim) {
+      if (name === marketRef.current && !claim) return;
       marketRef.current = name;
+      chosen.current = true;
       setMarket(name);
+      keepMarket(name);
       poll(true);
     }
 
@@ -5397,7 +5491,8 @@
           h(WalletsPanel, { m: m, win: walletWin, onWin: setWalletWin, onOpen: openWallet }))) : null,
       // ---- Node: the engine's order-level products
       m && view === "node" ? h(Fragment, null,
-        non ? h(NodeStrip, { ns: nstat, v: nlive, market: m.market, delay: nlive && nlive.delay })
+        non ? h(NodeStrip, { ns: nstat, v: nlive, market: m.market, delay: nlive && nlive.delay,
+          onClaim: function (name) { chooseMarket(name, true); } })
           : h(NodeOffBanner, { ns: nstat, reason: nodeReason }),
         // Order (Kevin, Nov 10, one map instead of three tables): order flow, liquidity and stops, the book, the tape, the heatmap.
         h(SectionHead, { title: "Order flow", note: non ? "taker flow from the node's fills, by what each fill did to the taker's position" : "needs node mode" }),

@@ -24,9 +24,15 @@ from .proto import OWNER_POS_SUFFIX
 
 LINE_LIMIT = 64 * 1024 * 1024
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
-# A relay accepts at most 30 view switches a minute per connection (profile hl-relay-2): switches are spaced so a
-# user clicking through markets never reaches it; the last choice wins.
-MIN_SWITCH_INTERVAL_S = 2.5
+# A relay accepts at most 30 view switches a minute per connection (profile hl-relay-2), and each switch makes it
+# replay a snapshot pair for the market opened (about 20 MB for BTC), so switches are spaced. A market the user chose
+# by a click is followed USER_SWITCH_INTERVAL_S after the last switch (a click through markets never reaches the
+# relay's limit; the last choice wins). A change the dashboard tabs made by themselves (the tab holding the full
+# market closed, or an older tab without an id flipping its market) waits MIN_SWITCH_INTERVAL_S (release 1.0.1: with
+# one shared open market, two tabs on different markets made the relay replay snapshots every few seconds until the
+# client fell behind and was dropped as slow); such changes never switch the view more than once per 15 s.
+MIN_SWITCH_INTERVAL_S = 15.0
+USER_SWITCH_INTERVAL_S = 2.5
 DEMAND_CHECK_S = 0.25
 IDLE_REASON = ("node data paused: no node panel has been on screen for 60 s and nothing else needs it; it resumes from "
                "a fresh snapshot when a node panel is shown again")
@@ -256,6 +262,15 @@ class FixedDemand:
     def want(self, now: float):
         return self.value
 
+    def chosen_at(self, now: float):
+        return None
+
+    def switched(self, at: float, full) -> None:
+        pass
+
+    def by_click(self, now: float) -> bool:
+        return False
+
 
 def _connect_relay(url: str, key: str | None):
     """A WebSocket connection to the relay URL as given: certificate and host name checked by the system's trust
@@ -323,15 +338,17 @@ def _closed(client, exc) -> str:
 async def run_relay(client, url: str, demand, stop: asyncio.Event, key: str | None = None,
                     clock=time.monotonic) -> None:
     """Keep one relay subscription matching the demand: connect while node data is wanted, switch the view when
-    it changes (spaced by MIN_SWITCH_INTERVAL_S), close when nothing wants it (the next connection then starts every
-    market from a fresh snapshot), reconnect with backoff after a loss or a refusal (the relay's reason stays shown)."""
+    it changes (USER_SWITCH_INTERVAL_S after the last switch for a market the user clicked, MIN_SWITCH_INTERVAL_S for
+    a change the tabs made by themselves), close when nothing wants it (the next connection then starts every market
+    from a fresh snapshot), reconnect with backoff after a loss or a refusal (the relay's reason stays shown)."""
     bad = check_relay_url(url)
     if bad:
         client.connection = {"state": "not configured", "since_wall_ms": None, "reason": bad}
         return
     backoff = 1.0
     while not stop.is_set():
-        want = demand.want(clock())
+        asked_at = clock()                           # the reference time of the connect (see _relay_session)
+        want = demand.want(asked_at)
         if want is None:
             if client.connection.get("state") != "idle":
                 if client.epoch is not None or client.markets:
@@ -345,7 +362,7 @@ async def run_relay(client, url: str, demand, stop: asyncio.Event, key: str | No
         client.connection = {"state": "connecting", "since_wall_ms": int(time.time() * 1000), "reason": None}
         retry_after = None
         try:
-            ended = await _relay_session(client, url, demand, stop, key, want, clock)
+            ended = await _relay_session(client, url, demand, stop, key, want, clock, asked_at)
             backoff = 1.0
             if ended == "idle":
                 continue
@@ -389,14 +406,20 @@ async def run_relay(client, url: str, demand, stop: asyncio.Event, key: str | No
         backoff = min(backoff * 2, 60.0)
 
 
-async def _relay_session(client, url, demand, stop, key, want, clock) -> str:
+async def _relay_session(client, url, demand, stop, key, want, clock, asked_at=None) -> str:
+    """One connection: the handshake with `want` (the demand read at `asked_at`, when the connect started), then the
+    switches. The spacing counts from the start of the connect, not from the handshake, so a click that lands while
+    the socket is connecting (demand.chosen_at at or after asked_at) is followed after the short spacing. The demand
+    is told each reference (demand.switched) and holds the rule (demand.by_click), so its status says the wait that
+    applies here."""
+    last_switch = clock() if asked_at is None else asked_at
+    demand.switched(last_switch, want[0])
     conn = await _connect_relay(url, key)
     client.on_connect(int(time.time() * 1000))
     reader = None
     try:
         current = want
         await conn.send(json.dumps(relay_handshake(client, *current)))
-        last_switch = clock()
 
         async def read():
             async for msg in conn:
@@ -417,9 +440,16 @@ async def _relay_session(client, url, demand, stop, key, want, clock) -> str:
                 client.reset("node data paused (nothing used it)")
                 client.connection = {"state": "idle", "since_wall_ms": int(time.time() * 1000), "reason": IDLE_REASON}
                 return "idle"
-            if want != current and clock() - last_switch >= MIN_SWITCH_INTERVAL_S:
-                await conn.send(json.dumps(switch_message(*want, streams=streams_on(client))))
-                current, last_switch = want, clock()
+            if want != current:
+                # A click since the last switch (the click that chose the full market, at or after the reference the
+                # demand was told) is deliberate and followed after the short spacing; a change the tabs made by
+                # themselves waits the long one. The demand holds the rule, so its status says the same wait.
+                now = clock()
+                spacing = USER_SWITCH_INTERVAL_S if demand.by_click(now) else MIN_SWITCH_INTERVAL_S
+                if now - last_switch >= spacing:
+                    await conn.send(json.dumps(switch_message(*want, streams=streams_on(client))))
+                    current, last_switch = want, clock()
+                    demand.switched(last_switch, want[0])
     finally:
         if reader is not None and not reader.done():
             reader.cancel()

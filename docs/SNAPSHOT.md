@@ -85,8 +85,49 @@ wallet panels `node_activity_split`; each is unavailable with a reason when the 
 `node_status` (live connection, configured settings, replay status). With a relay (the hosted default included),
 `node_status.live.relay` = `{hosted_default, views: {<market>: "full" | "execs"}, relay_heartbeat: {state, publisher,
 message, recv_wall_ms} or null (the relay's own heartbeat: never a freshness source), demand: {panel_on_screen,
-open_market, seconds_since_panel, unsubscribes_in_s, linger_s: 60, alerts_in_background, subscription: {full,
-execs} or null}, tool_subscriptions: {<market>: {connection, leases}}}`, and `live.connection.state` can also be
+full_market (the one market the relay sends in full: the market last chosen by a click on a dashboard tab still on
+screen, else kept while a tab shows it, else the market of the tab seen last; null when no tab seen within the
+linger names a market, as while `node_alerts` keeps the executions flowing with no panel on screen; a tab coming
+back on screen after more than 30 s hidden claims it like a click (a quick switch between tabs claims nothing); tabs of this release never alternate it by themselves, a click moves it, and
+a change the tabs make on their own is at least 15 s apart), full_by_click (true when a click chose it at or after
+the transport's reference, the start of the connection or the last switch it sent, so the switch follows within a
+few seconds, or when the switch sent last was for it; false when the tabs' polls chose it, or when the click is
+older than the connection, as after a reconnect: within 15 s of the last switch or the connection's start), tabs:
+{count, markets, on_full} (the dashboard tabs seen within the linger, 60 s, the markets they show and how many of
+them show the full market; each page load has a tab id of its own, made in the tab and never stored, so a
+duplicated tab counts as a second tab; the market a tab shows is kept in its session storage, so a reloaded page
+reports the same market from its first poll, and its old record, on that market, counts as a tab until it expires,
+60 s after its last poll; a visible poll without a market, the storage cleared or an older bundle, is answered with
+the full market, never the first by name), seconds_since_panel, unsubscribes_in_s, linger_s: 60,
+alerts_in_background, subscription: {full, execs} or null},
+tool_subscriptions: {<market>: {connection, leases}}}`. A market the relay sends as executions only has its book,
+triggers, depth and bands families INVALID (the ladder, walls, thinning and stops withheld with "book INVALID: …"
+or "triggers INVALID: …") with a reason worded from `demand` when the view is built, one of: "executions only:
+switching the relay's full view to <market> (a few seconds)" (the plugin wants this market in full after a click or
+a tab's return on screen, `full_by_click`, and the relay has yet to follow: 2.5 s after the last switch, counted
+from the start of the connection when the click lands while the socket is connecting) or "executions only:
+switching the relay's full view to <market> (within 15 s)" (the tabs' polls chose it: the tab holding the full
+market closed or expired, an older tab without an id changed its market; or the click that chose it is older than
+the connection, as when a reconnect landed before a later holder expired and the view fell back to it; followed
+15 s after the last switch, or the connection's start, at the latest); "executions only: the relay sends one market
+in full and <full market> holds it (another dashboard tab); open <market> in full here (its market button, or the
+node feed card's button) or close the other tab" (a tab seen within the linger shows the full market and another
+tab shows something else: `tabs.on_full` ≥ 1 and `tabs.count` > `tabs.on_full`; a reloaded page's old record shows
+the page's own market, so the other tab is always a tab of its own); "executions only: the relay sends one market
+in full and <full market> holds it; open <market> here to take the full view" (no other tab: the view was built
+before the one tab's poll after its click arrived, nothing has polled with a market within the linger, or a view
+built without the demand); "executions only: no dashboard tab is open, so the relay sends executions only for
+alerts; open a node panel to get this market in full" (no tab seen within the linger, `tabs.count` 0 and no full
+market: the executions flow for `node_alerts` alone; without the alerts the connection closes instead); and
+"executions only: the relay sends one market in full and a switch is under way; open <market> here to take the full
+view" (no market in full at that moment, between a switch's view lines, and no demand to go by). After a reconnect
+without a resume, a market sent as executions only keeps one of these (its flow family alone carries the
+reconnect's reason). The tab's node feed strip says the same from the same `demand` ("full market <name>", the tabs
+seen in the last minute, and the pending switch or the holder). One transient, not a state: the poll that carries
+a click (`changed=1`) is answered from the snapshot already built, so for one build cycle (about a second) the
+cards and the strip still read the wording from before the click ("<full market> holds it" rather than
+"switching", or the old full market's name); the next build words them from the new choice.
+`live.connection.state` can also be
 `idle` (node data paused: no node panel on screen for 60 s), `full` (the relay is at capacity), `stopped` (switched
 off by its operator) or `refused` (another refusal: per-address limit, reconnect rate, a redirect), each with the
 plain `reason` the node panels show.

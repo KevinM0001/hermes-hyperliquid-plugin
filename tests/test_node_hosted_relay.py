@@ -272,7 +272,11 @@ async def _until(cond, timeout=8.0):
     return cond()
 
 
-def test_node_data_flows_only_while_a_panel_is_on_screen_and_switches_with_the_market():
+def test_node_data_flows_only_while_a_panel_is_on_screen_and_switches_with_the_market(monkeypatch):
+    # A market change without a click (these polls carry no tab id, as an older tab's do) waits the long spacing,
+    # 15 s (test_node_demand_tabs.py runs both spacings on a fake clock); here 1 s so the test keeps to real time.
+    monkeypatch.setattr(transport, "MIN_SWITCH_INTERVAL_S", 1.0)
+
     async def run():
         async with RelayStandIn() as relay:
             d = Demand(MARKETS, linger_s=1.0, grace_s=0.3)
@@ -457,8 +461,8 @@ def test_the_tabs_visible_poll_is_what_keeps_relay_data_flowing(monkeypatch):
     calls = []
 
     class Rt:
-        def node_panel(self, market):
-            calls.append(market)
+        def node_panel(self, market, tab=None, changed=False):
+            calls.append((market, tab, changed))
 
         def status(self):
             return {}
@@ -471,7 +475,7 @@ def test_the_tabs_visible_poll_is_what_keeps_relay_data_flowing(monkeypatch):
     ms = {"provenance": {}, "freshness": {"trades": {}}, "deck": {"card": None, "events": []}}
     snap = {"snapshot_id": "hd-t-1", "built_at": "2026-11-10T00:00:00.000Z", "built_at_ms": 0, "served": {},
             "mode": "PUBLIC", "plugin_version": "1.0.0", "schema": {}, "collector": {"state": "connected"},
-            "markets": {"BTC": dict(ms), "HYPE": dict(ms)}}
+            "markets": {"BTC": dict(ms, market="BTC"), "HYPE": dict(ms, market="HYPE")}}
 
     async def fake_snapshot(snapshot_id):
         return snap, None
@@ -486,16 +490,52 @@ def test_the_tabs_visible_poll_is_what_keeps_relay_data_flowing(monkeypatch):
     http = TestClient(app)
     url = "/api/plugins/hyperliquid-desk/snapshot"
     assert http.get(url, params={"node": "visible", "market": "HYPE"}).json()["ok"] is True
-    assert calls == ["HYPE"]
+    assert calls == [("HYPE", None, False)]
     http.get(url, params={"market": "HYPE"})                     # the chat strip's read: not a panel on screen
-    assert calls == ["HYPE"]
+    assert calls == [("HYPE", None, False)]
     http.get(url, params={"node": "visible"})                    # the tab's first poll, before it chose a market
-    assert calls == ["HYPE", "BTC"]
+    assert calls == [("HYPE", None, False), ("BTC", None, False)]
+    # A visible poll without a market (nothing kept in the tab, or an older bundle's tab) is answered with the market
+    # the relay sends in full as of the snapshot, when there is one, and reports that market, never the first by name:
+    # the tab adopts the answer, so a reload with its storage cleared never drags the full view to the default.
+    snap["node_status"] = {"live": {"relay": {"demand": {"full_market": "HYPE"}}}}
+    r = http.get(url, params={"node": "visible"}).json()
+    assert r["market"]["market"] == "HYPE" and calls[-1] == ("HYPE", None, False)
+    r = http.get(url, params={"node": "visible", "market": "BTC"}).json()   # a market asked for is served as before
+    assert r["market"]["market"] == "BTC" and calls[-1] == ("BTC", None, False)
+    assert http.get(url).json()["market"]["market"] == "BTC"             # a read without node=visible: the first by name
+    snap["node_status"] = {"live": {"relay": {"demand": {"full_market": "DOGE"}}}}   # not a followed market
+    assert http.get(url, params={"node": "visible"}).json()["market"]["market"] == "BTC" and calls[-1] == ("BTC", None, False)
+    snap["node_status"] = {"live": {"relay": None}}                      # no relay: the first by name
+    assert http.get(url, params={"node": "visible"}).json()["market"]["market"] == "BTC"
+    del snap["node_status"]
+    # The poll names its tab and says when the user chose the market there (the tab then holds the relay's one full
+    # market, hl_desk/node/demand.py); an id that isn't the tab's own short token is dropped, never passed on.
+    http.get(url, params={"node": "visible", "market": "HYPE", "tab": "t3k9x_ab-1", "changed": "1"})
+    assert calls[-1] == ("HYPE", "t3k9x_ab-1", True)
+    http.get(url, params={"node": "visible", "market": "HYPE", "tab": "t3k9x_ab-1", "changed": "0"})
+    assert calls[-1] == ("HYPE", "t3k9x_ab-1", False)
+    http.get(url, params={"node": "visible", "market": "HYPE", "tab": "x" * 41, "changed": "yes"})
+    assert calls[-1] == ("HYPE", None, False)
+    http.get(url, params={"node": "visible", "market": "HYPE", "tab": "a b/c"})
+    assert calls[-1] == ("HYPE", None, False)
     # The tab is the only reader that sends it, and it polls only while visible (it returns early when hidden).
     src = (ROOT / "dashboard" / "src" / "app.js").read_text()
     assert src.count('"/snapshot?node=visible"') == 1
     poll = src[src.index("const poll = useCallback(function (force) {"):src.index('"/snapshot?node=visible"')]
     assert "document.hidden) return;" in poll
+    # Every visible poll carries the tab's id and changed=1 after a click on this tab (or once when the tab comes back
+    # on screen); a market button click claims the full market even for the market already shown. The id is made per
+    # page load and kept in memory only: never in session storage, which a browser copies to a duplicated tab (two
+    # tabs sharing one id and one record would alternate the relay's full view between them). The market the tab
+    # shows is what its session storage keeps, read on load, so a reload reports the same market from its first poll.
+    assert src.count('"&tab=" + encodeURIComponent(tabId())') == 1
+    assert src.count('(claimed ? "&changed=1" : "")') == 1
+    tab_fn = src[src.index("function tabId() {"):src.index("function AppInner() {")]
+    assert "window.crypto.randomUUID()" in tab_fn and "sessionStorage" not in tab_fn and "localStorage" not in tab_fn
+    assert "hyperliquid-desk.tab" not in src
+    assert 'const HD_MARKET_KEY = "hyperliquid-desk.market:" + HD_PROFILE;' in src and "useState(keptMarket)" in src
+    assert "props.onMarket(name, true)" in src and "chooseMarket(name, true)" in src
 
 
 def full_stream(lines):
