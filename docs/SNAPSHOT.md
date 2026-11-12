@@ -110,10 +110,11 @@ switching the relay's full view to <market> (within 15 s)" (the tabs' polls chos
 market closed or expired, an older tab without an id changed its market; or the click that chose it is older than
 the connection, as when a reconnect landed before a later holder expired and the view fell back to it; followed
 15 s after the last switch, or the connection's start, at the latest); "executions only: the relay sends one market
-in full and <full market> holds it (another dashboard tab); open <market> in full here (its market button, or the
-node feed card's button) or close the other tab" (a tab seen within the linger shows the full market and another
-tab shows something else: `tabs.on_full` ≥ 1 and `tabs.count` > `tabs.on_full`; a reloaded page's old record shows
-the page's own market, so the other tab is always a tab of its own); "executions only: the relay sends one market
+in full and <full market> holds it (another dashboard tab, which keeps it for up to a minute after it closes); open
+<market> in full here (its market button, or the node feed card's button)" (a tab seen within the linger shows the
+full market and another tab shows something else: `tabs.on_full` ≥ 1 and `tabs.count` > `tabs.on_full`; a reloaded
+page's old record shows the page's own market, so the other tab is always a tab of its own; closing that tab doesn't
+free the view, since its record lingers); "executions only: the relay sends one market
 in full and <full market> holds it; open <market> here to take the full view" (no other tab: the view was built
 before the one tab's poll after its click arrived, nothing has polled with a market within the linger, or a view
 built without the demand); "executions only: no dashboard tab is open, so the relay sends executions only for

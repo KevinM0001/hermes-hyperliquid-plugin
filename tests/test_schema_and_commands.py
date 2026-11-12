@@ -80,3 +80,24 @@ def test_deck_live_log_is_format_compatible():
     assert events > 0
     assert seen_states <= known, seen_states - known
     assert known <= set(schema.load()["regimes"]["meanings"])
+
+
+def test_hl_names_the_node_feed_and_its_state_from_the_snapshot():
+    """The closing line of /hl status says what the node panels run on (node_status: the source as it is shown, never
+    a local path, and its connection state), off when node_feed is off, and the default (the hosted relay) when the
+    snapshot carries no node status; node data is on by default, so it never says "needs node mode"."""
+    live = {"node_status": {"live": {"source": "relay relay.perpdepth.com", "connection": {"state": "connected"}},
+                            "replay": None, "configured": {"node_feed": "wss://relay.perpdepth.com/v1/feed"}}}
+    assert commands._node_line(live) == "Node panels: relay relay.perpdepth.com (connected)."
+    sock = {"node_status": {"live": {"source": "local socket (feed.sock)", "connection": {"state": "connecting"}},
+                            "replay": None, "configured": {"node_feed": "feed.sock"}}}
+    assert commands._node_line(sock) == "Node panels: local socket (feed.sock) (connecting)."
+    off = {"node_status": {"live": None, "replay": None, "configured": {"node_feed": None}}}
+    assert commands._node_line(off) == "Node panels: off (node_feed off)."
+    replay = {"node_status": {"live": None, "replay": {"state": "playing"}, "configured": {"node_feed": None}}}
+    assert commands._node_line(replay) == "Node panels: off (node_feed off), replay only."
+    default = "Node panels: hosted relay, on by default; set node_feed to off, or to your own socket or relay."
+    assert commands._node_line({}) == default
+    assert commands._node_line({"node_status": {"live": None, "replay": None}}) == default
+    src = Path(commands.__file__).read_text()
+    assert "needs node mode" not in src and "Freshness is separate from provenance; null values carry their reason." in src

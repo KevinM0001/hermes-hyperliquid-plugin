@@ -23,6 +23,7 @@ platforms: [linux, macos]
 title: Hyperliquid Desk
 known_issues:
   - Node panels use the plugin author's hosted relay by default (node_feed "hosted"), a third-party network call to relay.perpdepth.com; when it is down, full or switched off, the node panels say which and public mode keeps working, and a replay is never used in its place. Set node_feed to "off" to turn node data off, or to your own engine socket or relay.
+  - On macOS the plugin assumes a 250 ms clock error bound (macOS doesn't report one), so values can read fresh on that assumption; a Mac with network time off should set clock_error_bound_ms or treat freshness as unverified.
 capabilities:
   provides_tools: [hl_market, hl_flow, hl_context, hl_status, hl_alerts, hl_wallets, hl_candles, hl_structure, hl_watch, node_status, node_book, node_stops]
   provides_hooks: []

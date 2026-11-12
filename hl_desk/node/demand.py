@@ -42,7 +42,13 @@ the relay replay snapshots more than once per 15 s. The transport tells this dem
 one rule both go by: the full market was chosen by a click at or after that reference, or the switch sent last was
 for it. The status says which wait applies (`full_by_click`), and the wording served meanwhile says the same; a
 click older than the reference (a reconnect landed after it, and the view fell back to it when a later holder
-expired) is followed after the long spacing, and the status says so.
+expired) is followed after the long spacing, and the status says so. The transport reads the wanted view and that
+rule together, under one lock (`decide`), so a click landing between two reads can't pair a change the tabs made
+with a click's short spacing.
+
+At most MAX_TABS tab records are kept (a tab id is made per page load, so a run of reloads within the linger would
+otherwise add a record each, and every poll walks them): when a new id arrives at the cap, the record seen least
+recently is forgotten, never the one holding the full market, so the full view stays where it was.
 """
 
 from __future__ import annotations
@@ -52,6 +58,7 @@ import time
 
 LINGER_S = 60.0
 VISIBLE_GRACE_S = 5.0
+MAX_TABS = 32               # tab records kept: a new id at the cap replaces the record seen least recently
 ANON_TAB = "tab"            # a visible poll without a tab id (an older tab) counts as one tab
 
 
@@ -82,7 +89,11 @@ class Demand:
         now = time.monotonic() if now is None else now
         tid = tab if isinstance(tab, str) and tab else ANON_TAB
         with self._lock:
-            rec = self.tabs.get(tid) or {"market": None, "seen": now, "chosen_at": None}
+            rec = self.tabs.get(tid)
+            if rec is None:
+                rec = {"market": None, "seen": now, "chosen_at": None}
+                self.tabs[tid] = rec
+                self._make_room(now, keep=tid)
             if market in self.markets:
                 if changed:
                     rec["chosen_at"] = now
@@ -109,12 +120,32 @@ class Demand:
             return
         self.full_market, self.full_chosen_at = max(live, key=lambda r: r["seen"])["market"], None
 
-    def chosen_at(self, now: float) -> float | None:
-        """Monotonic seconds of the click that chose the full market, or None when the tabs' polls chose it (the tab
-        holding it closed, or the tab seen last). The transport follows a click sooner than a change of that kind."""
-        with self._lock:
-            self._refresh(now)
-            return self.full_chosen_at
+    def _holder(self) -> str | None:
+        """The id of the record the full market was chosen by (under the lock): the record of the click that chose
+        it, else the record showing it seen most recently; None without a full market."""
+        if self.full_market is None:
+            return None
+        on_full = [(t, r) for t, r in self.tabs.items() if r["market"] == self.full_market]
+        if self.full_chosen_at is not None:
+            clicked = [t for t, r in on_full if r["chosen_at"] == self.full_chosen_at]
+            if clicked:
+                return clicked[0]
+        return max(on_full, key=lambda tr: tr[1]["seen"])[0] if on_full else None
+
+    def _make_room(self, now: float, keep: str) -> None:
+        """After a new tab id is recorded (under the lock): past the cap, forget the record seen least recently among
+        those that are neither the full market's holder nor the record just added (records past the linger go first,
+        as _refresh drops them anyway), so the arriving tab always takes part in the choice. A tab whose record was
+        forgotten and that polls again is recorded afresh, without the click it may have made."""
+        if len(self.tabs) <= MAX_TABS:
+            return
+        self._refresh(now)
+        if len(self.tabs) <= MAX_TABS:
+            return
+        holder = self._holder()
+        oldest = min((t for t in self.tabs if t != holder and t != keep), key=lambda t: self.tabs[t]["seen"], default=None)
+        if oldest is not None:
+            self.tabs.pop(oldest)
 
     def switched(self, at: float, full: str | None) -> None:
         """The transport's reference for the switch spacing (any thread): the start of a connect, or the switch it has
@@ -138,16 +169,28 @@ class Demand:
             self._refresh(now)
             return self._by_click()
 
+    def _want(self, now: float):
+        """want() under the lock, after _refresh."""
+        seen = self.last_panel is not None and now - self.last_panel <= self.linger_s
+        full = self.full_market if seen else None
+        execs = list(self.markets) if (seen or self.alerts) else []
+        if full is None and not execs:
+            return None
+        return (full, execs)
+
     def want(self, now: float):
         """(full market or None, [markets whose executions are wanted]) or None when nothing wants node data."""
         with self._lock:
             self._refresh(now)
-            seen = self.last_panel is not None and now - self.last_panel <= self.linger_s
-            full = self.full_market if seen else None
-            execs = list(self.markets) if (seen or self.alerts) else []
-        if full is None and not execs:
-            return None
-        return (full, execs)
+            return self._want(now)
+
+    def decide(self, now: float) -> tuple:
+        """(want(now), by_click(now)) read under one lock: the transport goes by both at once, so a click landing
+        between two reads can't pair a change the tabs made with the click's short spacing, or a click with the long
+        one."""
+        with self._lock:
+            self._refresh(now)
+            return self._want(now), self._by_click()
 
     def status(self, now: float) -> dict:
         with self._lock:
@@ -156,9 +199,9 @@ class Demand:
             shown = sorted({r["market"] for r in self.tabs.values() if r["market"] is not None})
             tabs = len(self.tabs)
             on_full = sum(1 for r in self.tabs.values() if r["market"] is not None and r["market"] == full)
+            want = self._want(now)
         on_screen = last is not None and now - last <= self.grace_s
         lingering = last is not None and not on_screen and now - last <= self.linger_s
-        want = self.want(now)
         return {"panel_on_screen": on_screen, "full_market": full,
                 # The transport follows the full market within a few seconds (a click chose it since the transport's
                 # reference: by_click) or within 15 s of the last switch: the panels and the tab word the pending

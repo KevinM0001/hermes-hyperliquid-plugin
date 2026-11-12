@@ -262,14 +262,14 @@ class FixedDemand:
     def want(self, now: float):
         return self.value
 
-    def chosen_at(self, now: float):
-        return None
-
     def switched(self, at: float, full) -> None:
         pass
 
     def by_click(self, now: float) -> bool:
         return False
+
+    def decide(self, now: float) -> tuple:
+        return self.value, False
 
 
 def _connect_relay(url: str, key: str | None):
@@ -348,7 +348,7 @@ async def run_relay(client, url: str, demand, stop: asyncio.Event, key: str | No
     backoff = 1.0
     while not stop.is_set():
         asked_at = clock()                           # the reference time of the connect (see _relay_session)
-        want = demand.want(asked_at)
+        want, _ = demand.decide(asked_at)
         if want is None:
             if client.connection.get("state") != "idle":
                 if client.epoch is not None or client.markets:
@@ -409,9 +409,10 @@ async def run_relay(client, url: str, demand, stop: asyncio.Event, key: str | No
 async def _relay_session(client, url, demand, stop, key, want, clock, asked_at=None) -> str:
     """One connection: the handshake with `want` (the demand read at `asked_at`, when the connect started), then the
     switches. The spacing counts from the start of the connect, not from the handshake, so a click that lands while
-    the socket is connecting (demand.chosen_at at or after asked_at) is followed after the short spacing. The demand
-    is told each reference (demand.switched) and holds the rule (demand.by_click), so its status says the wait that
-    applies here."""
+    the socket is connecting (a click at or after asked_at, the reference the demand is told: demand.switched) is
+    followed after the short spacing. The demand holds that rule (by_click) and serves it with the wanted view under
+    one lock (demand.decide), so the view and the spacing applied here never come from two moments, and its status
+    says the wait that applies."""
     last_switch = clock() if asked_at is None else asked_at
     demand.switched(last_switch, want[0])
     conn = await _connect_relay(url, key)
@@ -435,7 +436,8 @@ async def _relay_session(client, url, demand, stop, key, want, clock, asked_at=N
                                  f"the relay closed the connection (code {code})")
             if stop.is_set():
                 return "stopped"
-            want = demand.want(clock())
+            now = clock()
+            want, by_click = demand.decide(now)      # the view and its rule from one moment, under one lock
             if want is None:
                 client.reset("node data paused (nothing used it)")
                 client.connection = {"state": "idle", "since_wall_ms": int(time.time() * 1000), "reason": IDLE_REASON}
@@ -444,8 +446,7 @@ async def _relay_session(client, url, demand, stop, key, want, clock, asked_at=N
                 # A click since the last switch (the click that chose the full market, at or after the reference the
                 # demand was told) is deliberate and followed after the short spacing; a change the tabs made by
                 # themselves waits the long one. The demand holds the rule, so its status says the same wait.
-                now = clock()
-                spacing = USER_SWITCH_INTERVAL_S if demand.by_click(now) else MIN_SWITCH_INTERVAL_S
+                spacing = USER_SWITCH_INTERVAL_S if by_click else MIN_SWITCH_INTERVAL_S
                 if now - last_switch >= spacing:
                     await conn.send(json.dumps(switch_message(*want, streams=streams_on(client))))
                     current, last_switch = want, clock()

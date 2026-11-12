@@ -188,3 +188,45 @@ def test_one_state_owner_per_profile(tmp_path):
     finally:
         rt.stop()
     assert not collector_threads()
+
+
+def test_a_host_that_forbids_unix_sockets_gets_a_plain_answer_not_a_500(monkeypatch, tmp_path):
+    """owner.request opens its Unix socket inside the try: where the host forbids Unix sockets (socket.socket raises
+    PermissionError), the owner can't be asked, and the routes, /hl and the tools answer as for a missing collector,
+    with the reason, never with a traceback (an HTTP 500 from the snapshot route)."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from hl_desk import commands, owner, runtime as rt_mod, tools
+    from node_helpers import load_plugin_api
+
+    use_standalone_storage(monkeypatch, tmp_path)
+    rt_mod._slot.reset()
+
+    class NoUnixSockets:
+        """The socket module as such a host presents it: socket() raises; everything else is the real module (the
+        test client's event loop makes its own socket pair through the real module)."""
+
+        def __getattr__(self, name):
+            return getattr(socket, name)
+
+        def socket(self, *args, **kwargs):
+            raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(owner, "socket", NoUnixSockets())
+    reason = ("the owner can't be asked: can't open a Unix socket "
+              "(PermissionError: [Errno 1] Operation not permitted)")
+    assert owner.request(owner.sock_path(tmp_path), {"op": "ping"}) == {"ok": False, "error": reason}
+    stopped = {"owner": False, "collector": {"state": "stopped"}, "pid": os.getpid()}
+    app = FastAPI()
+    app.include_router(load_plugin_api().router, prefix="/api/plugins/hyperliquid-desk")
+    http = TestClient(app)
+    r = http.get("/api/plugins/hyperliquid-desk/snapshot", params={"node": "visible", "tab": "t1"})
+    assert r.status_code == 200 and r.json() == {"ok": False, "error": reason, "runtime": stopped}
+    r = http.get("/api/plugins/hyperliquid-desk/status")
+    assert r.status_code == 200 and r.json() == {"ok": True, "runtime": stopped}
+    out = commands.handle_hl("")
+    assert "collector: stopped" in out and reason in out
+    tool = json.loads(tools.run_tool("hl_status", {}, rt_mod.get_runtime()))
+    assert tool["ok"] is False and reason in tool["error"]
+    assert not collector_threads() and not (tmp_path / "owner.sock").exists()
+    rt_mod._slot.reset()

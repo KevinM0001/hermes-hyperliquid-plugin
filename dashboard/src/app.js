@@ -1601,7 +1601,7 @@
     } else if (connected && full && full !== here && mine !== "full" && isNum(tabs.on_full) && tabs.on_full > 0 &&
                isNum(tabs.count) && tabs.count > tabs.on_full) {
       note = h("span", { className: "hd-tone-text-warn" },
-        "the relay sends one market in full and " + full + " holds it (another dashboard tab); ", claim, " or close the other tab");
+        "the relay sends one market in full and " + full + " holds it (another dashboard tab, which keeps it for up to a minute after it closes); ", claim);
     } else if (connected && full && full !== here && mine !== "full") {
       note = h("span", { className: "hd-tone-text-warn" }, "the relay sends one market in full and " + full + " holds it; ", claim);
     }

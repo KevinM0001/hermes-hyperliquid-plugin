@@ -40,8 +40,22 @@ def _fmt_status(rt) -> str:
                      f" · gaps {len(cov.get('gaps') or [])}")
     for u in snap.get("unsupported_markets", []):
         lines.append(f"  unsupported: {u['market']} ({u['reason']})")
-    lines.append("Node panels: needs node mode. Freshness is separate from provenance; null values carry their reason.")
+    lines.append(_node_line(snap) + " Freshness is separate from provenance; null values carry their reason.")
     return "\n".join(lines)
+
+
+def _node_line(snap: dict) -> str:
+    """The node feed as the snapshot knows it (node_status: the live source as it is shown, never a local path, and
+    its connection state); off when node_feed is off; the default when the snapshot carries no node status."""
+    ns = snap.get("node_status")
+    live = ns.get("live") if isinstance(ns, dict) else None
+    if isinstance(live, dict):
+        state = (live.get("connection") or {}).get("state") or "state unknown"
+        return f"Node panels: {live.get('source') or 'node feed'} ({state})."
+    configured = ns.get("configured") if isinstance(ns, dict) else None
+    if isinstance(configured, dict) and not configured.get("node_feed"):
+        return "Node panels: off (node_feed off)" + (", replay only." if ns.get("replay") else ".")
+    return "Node panels: hosted relay, on by default; set node_feed to off, or to your own socket or relay."
 
 
 def _replay(rt, parts: list[str]) -> str:

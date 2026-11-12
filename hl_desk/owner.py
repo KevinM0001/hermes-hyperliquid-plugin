@@ -113,10 +113,17 @@ class OwnerServer:
 
 
 def request(path: Path, req: dict, timeout: float = CLIENT_TIMEOUT_S) -> dict | None:
-    """Ask the owner. Returns None when no owner is listening. Blocking: call off the event loop."""
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(timeout)
+    """Ask the owner. Returns None when no owner is listening; a plain answer with the reason when the owner can't be
+    asked at all (a host that forbids Unix sockets), so a route or a tool answers as for a missing collector, never
+    with a traceback. Blocking: call off the event loop."""
+    s = None
     try:
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        except OSError as exc:
+            return {"ok": False, "error": f"the owner can't be asked: can't open a Unix socket "
+                                          f"({type(exc).__name__}: {exc})"}
+        s.settimeout(timeout)
         try:
             s.connect(str(path))
         except (FileNotFoundError, ConnectionRefusedError, OSError):
@@ -138,4 +145,5 @@ def request(path: Path, req: dict, timeout: float = CLIENT_TIMEOUT_S) -> dict | 
     except (socket.timeout, ValueError, OSError) as exc:
         return {"ok": False, "error": f"the owner didn't answer: {type(exc).__name__}: {exc}"}
     finally:
-        s.close()
+        if s is not None:
+            s.close()

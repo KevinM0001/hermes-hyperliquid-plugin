@@ -376,9 +376,11 @@ def execs_only_reason(client, market: str, demand: dict | None = None) -> str:
         return f"{EXECS_ONLY_PREFIX} switching the relay's full view to {market} ({wait})"
     if wanted is not None and on_full and count > on_full:
         # A tab seen within the linger shows the full market and another tab shows something else: whoever reads
-        # this market's view, the full market is held by a tab other than theirs.
-        return (f"{EXECS_ONLY_PREFIX} the relay sends one market in full and {wanted} holds it (another dashboard tab); "
-                f"open {market} in full here (its market button, or the node feed card's button) or close the other tab")
+        # this market's view, the full market is held by a tab other than theirs. Closing that tab doesn't free it
+        # (its record lingers for up to a minute), so the wording offers only the click that takes it.
+        return (f"{EXECS_ONLY_PREFIX} the relay sends one market in full and {wanted} holds it (another dashboard tab, "
+                f"which keeps it for up to a minute after it closes); open {market} in full here (its market button, "
+                f"or the node feed card's button)")
     if wanted is None and not count and isinstance(demand, dict):
         # No tab seen within the linger: nothing is wanted in full and no switch is pending; the executions keep
         # flowing for the background alerts (without them the connection closes and nothing is served from it).

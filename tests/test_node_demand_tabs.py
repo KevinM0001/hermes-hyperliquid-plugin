@@ -76,9 +76,9 @@ def test_the_market_the_user_chose_wins_at_once_and_the_tab_last_clicked_holds_i
     d = Demand(MARKETS, linger_s=60, grace_s=5)
     d.panel("BTC", now=0.0, tab="a")
     d.panel("HYPE", now=1.0, tab="b")                   # no click: BTC stays
-    assert full_at(d, 1.0) == "BTC" and d.chosen_at(1.0) is None     # chosen by the tabs' polls, not a click
+    assert d.decide(1.0) == (("BTC", MARKETS), False)              # chosen by the tabs' polls, not a click
     d.panel("HYPE", now=2.0, tab="b", changed=True)     # the user clicks HYPE on tab b: HYPE at once
-    assert full_at(d, 2.0) == "HYPE" and d.chosen_at(2.0) == 2.0      # chosen by a click, and when
+    assert d.decide(2.0) == (("HYPE", MARKETS), True)              # chosen by a click: the short wait
     d.panel("BTC", now=3.0, tab="a")                    # tab a's plain polls don't take it back
     assert full_at(d, 3.0) == "HYPE"
     d.panel("BTC", now=4.0, tab="a", changed=True)      # the user clicks BTC on tab a (the market already shown there)
@@ -133,7 +133,7 @@ def test_a_single_tab_changing_market_is_followed_within_the_short_interval_and_
             assert relay.handshakes[0]["markets"] == ["BTC", "BTC.owner_pos"]
             advance(1.0)
             d.panel("HYPE", now=clock(), tab="a", changed=True)
-            assert d.want(clock())[0] == "HYPE" and d.chosen_at(clock()) == 1001.0
+            assert d.decide(clock()) == (("HYPE", MARKETS), True)     # the click, after the connect's reference
             await asyncio.sleep(0.6)
             assert relay.switches == []                               # 1 s since the handshake: not yet
             pending = "executions only: switching the relay's full view to HYPE (a few seconds)"
@@ -194,8 +194,9 @@ def test_two_tabs_on_different_markets_name_the_holder_and_a_click_on_the_other_
                                                         "xyz:SP500": "execs", "xyz:XYZ100": "execs"}
             st = d.status(clock())
             assert st["full_market"] == "BTC" and st["tabs"] == {"count": 2, "markets": ["BTC", "HYPE"], "on_full": 1}
-            held = ("executions only: the relay sends one market in full and BTC holds it (another dashboard tab); open HYPE "
-                    "in full here (its market button, or the node feed card's button) or close the other tab")
+            held = ("executions only: the relay sends one market in full and BTC holds it (another dashboard tab, which "
+                    "keeps it for up to a minute after it closes); open HYPE in full here (its market button, or the node "
+                    "feed card's button)")
             view = reason_of(c, "HYPE", d, clock)
             for fam in ("book", "triggers", "depth", "bands"):
                 assert view["families"][fam]["reason"] == held, fam
@@ -208,7 +209,8 @@ def test_two_tabs_on_different_markets_name_the_holder_and_a_click_on_the_other_
             assert await _until(lambda: c.views.get("HYPE") == "full" and c.views.get("BTC") == "execs")
             # Tab a now reads that HYPE holds it (another tab); tab a's click back waits 2.5 s after the switch.
             assert reason_of(c, "BTC", d, clock)["families"]["book"]["reason"].startswith(
-                "executions only: the relay sends one market in full and HYPE holds it (another dashboard tab); open BTC in full here")
+                "executions only: the relay sends one market in full and HYPE holds it (another dashboard tab, which keeps it "
+                "for up to a minute after it closes); open BTC in full here")
             advance(1.0)
             d.panel("BTC", now=clock(), tab="a", changed=True)
             await asyncio.sleep(0.6)
@@ -251,7 +253,7 @@ def test_a_hidden_tab_expiring_hands_the_view_over_no_sooner_than_15_s_after_the
             assert d.want(clock())[0] == "HYPE"                       # t=1005.0: tab b, seen at 1000.5, still within 5 s
             advance(1.0)
             d.panel("BTC", now=clock(), tab="a")                      # t=1006.0: tab b expired, BTC is wanted again
-            assert d.want(clock())[0] == "BTC" and d.chosen_at(clock()) is None
+            assert d.decide(clock()) == (("BTC", MARKETS), False)     # chosen by the tabs' polls
             assert d.status(clock())["tabs"] == {"count": 1, "markets": ["BTC"], "on_full": 1}
             await asyncio.sleep(0.6)
             assert len(relay.switches) == 1                           # 3 s since the last switch: the long spacing holds
@@ -297,7 +299,7 @@ def test_a_click_while_the_relay_socket_is_connecting_is_followed_after_the_shor
             task = asyncio.create_task(run_relay(c, relay.url, d, stop, clock=clock))
             assert await _until(lambda: c.views.get("BTC") == "full")
             assert relay.handshakes[0]["markets"] == ["BTC", "BTC.owner_pos"]   # the demand as the connect started
-            assert clock() == 1001.0 and d.chosen_at(clock()) == 1000.5
+            assert clock() == 1001.0 and d.decide(clock()) == (("HYPE", MARKETS), True)   # the click, after the start
             await asyncio.sleep(0.6)
             assert relay.switches == []                               # 1 s since the connect started: not yet
             assert reason_of(c, "HYPE", d, clock)["families"]["book"]["reason"] == \
@@ -420,7 +422,7 @@ def test_a_click_older_than_the_connection_is_followed_after_the_long_spacing_an
                 await asyncio.sleep(0.01)
             st = d.status(clock())
             assert st["full_market"] == "HYPE" and st["full_by_click"] is False and st["tabs"]["count"] == 1
-            assert d.chosen_at(clock()) == 1000.0 and d.by_click(clock()) is False
+            assert d.decide(clock()) == (("HYPE", MARKETS), False)    # the click is older than the connect's reference
             view = reason_of(c, "HYPE", d, clock)
             for fam in ("book", "triggers", "depth", "bands"):
                 assert view["families"][fam]["reason"] == \
@@ -457,14 +459,14 @@ def test_no_live_tab_means_no_full_market_even_while_the_background_alerts_keep_
     st = d.status(60.5)
     assert st["full_market"] is None and st["full_by_click"] is False
     assert st["subscription"] == {"full": None, "execs": MARKETS}
-    assert st["tabs"] == {"count": 0, "markets": [], "on_full": 0} and d.chosen_at(60.5) is None
+    assert st["tabs"] == {"count": 0, "markets": [], "on_full": 0} and d.decide(60.5) == ((None, MARKETS), False)
     # Without the alerts nothing wants node data, and the status says the same: no full market.
     d2 = Demand(MARKETS, linger_s=60, grace_s=5)
     d2.panel("BTC", now=0.0, tab="a")
     assert d2.want(61.0) is None and d2.status(61.0)["full_market"] is None and d2.status(61.0)["subscription"] is None
     # A tab back on screen (a new page load, a new id): its market is wanted in full, chosen by the tabs' polls.
     d.panel("BTC", now=61.0, tab="b")
-    assert d.want(61.0) == ("BTC", MARKETS) and d.chosen_at(61.0) is None and d.status(61.0)["full_by_click"] is False
+    assert d.decide(61.0) == (("BTC", MARKETS), False) and d.status(61.0)["full_by_click"] is False
     # The cards meanwhile: the relay sends nothing in full, the plugin wants BTC, the wording says the long wait.
     c = client("relay")
     c.on_line(relay_hello({"BTC": "execs", "HYPE": "execs", "xyz:SP500": "execs"}), 1, 1_000_000)
@@ -528,8 +530,9 @@ def test_executions_only_names_the_market_held_in_full_and_says_what_to_do():
     st = d.status(1.0)
     assert st["full_market"] == "BTC" and st["tabs"] == {"count": 2, "markets": ["BTC", "HYPE"], "on_full": 1}
     view = panels.market_view(c, "HYPE", OPTS, 1, 1_000_000, demand=st)
-    told = ("executions only: the relay sends one market in full and BTC holds it (another dashboard tab); open HYPE in "
-            "full here (its market button, or the node feed card's button) or close the other tab")
+    told = ("executions only: the relay sends one market in full and BTC holds it (another dashboard tab, which keeps it "
+            "for up to a minute after it closes); open HYPE in full here (its market button, or the node feed card's "
+            "button)")
     for fam in ("book", "triggers", "depth", "bands"):
         assert view["families"][fam]["state"] == "INVALID" and view["families"][fam]["reason"] == told, fam
     assert view["stops"]["reason"] == "triggers INVALID: " + told
@@ -562,8 +565,8 @@ def test_executions_only_names_the_market_held_in_full_and_says_what_to_do():
     # say HYPE holds it, the other tab's market.
     assert panels.market_view(c, "HYPE", OPTS, 2, 2_000_000, demand=d.status(2.0))["families"]["book"]["reason"] == pending
     assert panels.market_view(c, "BTC", OPTS, 2, 2_000_000, demand=d.status(2.0))["families"]["book"]["reason"] == (
-        "executions only: the relay sends one market in full and HYPE holds it (another dashboard tab); open BTC in full "
-        "here (its market button, or the node feed card's button) or close the other tab")
+        "executions only: the relay sends one market in full and HYPE holds it (another dashboard tab, which keeps it for "
+        "up to a minute after it closes); open BTC in full here (its market button, or the node feed card's button)")
     # Tab b (the holder, by its click) is hidden and expires; tab a still shows BTC, so BTC is wanted again, chosen by
     # the tabs' polls: the pending wording says the wait that applies now, up to 15 s after the last switch.
     d.panel("BTC", now=62.5, tab="a")
@@ -594,8 +597,9 @@ def test_after_a_reconnect_without_a_resume_an_executions_only_market_keeps_the_
     d.panel("BTC", now=0.0, tab="a")
     d.panel("HYPE", now=0.5, tab="b")
     view = panels.market_view(c, "HYPE", OPTS, 5, 5_000_000, demand=d.status(1.0))
-    told = ("executions only: the relay sends one market in full and BTC holds it (another dashboard tab); open HYPE in "
-            "full here (its market button, or the node feed card's button) or close the other tab")
+    told = ("executions only: the relay sends one market in full and BTC holds it (another dashboard tab, which keeps it "
+            "for up to a minute after it closes); open HYPE in full here (its market button, or the node feed card's "
+            "button)")
     for fam in ("book", "triggers", "depth", "bands"):
         assert view["families"][fam]["reason"] == told, fam
     assert view["ladder"]["reason"] == "book INVALID: " + told and "reconnected" not in view["ladder"]["reason"]
@@ -628,7 +632,8 @@ def test_a_reloaded_page_reports_the_market_it_kept_and_the_full_view_stays():
     st = d.status(92.0)
     assert st["full_market"] == "HYPE" and st["tabs"] == {"count": 3, "markets": ["BTC", "HYPE"], "on_full": 1}
     assert panels.market_view(c, "BTC", OPTS, 1, 1_000_000, demand=st)["families"]["book"]["reason"].startswith(
-        "executions only: the relay sends one market in full and HYPE holds it (another dashboard tab); open BTC in full here")
+        "executions only: the relay sends one market in full and HYPE holds it (another dashboard tab, which keeps it for "
+        "up to a minute after it closes); open BTC in full here")
 
 
 # --- a node tool's own subscription for a third market leaves the panels' full market alone --------------------------
@@ -657,7 +662,8 @@ def test_a_node_tool_asking_for_a_third_market_does_not_disturb_the_panels_full_
             assert m.demand.want(time.monotonic()) == ("BTC", MARKETS)
             # The tab showing HYPE reads the full market's name in its reason, from the panels' own client.
             hype = m.views(int(time.time() * 1000), time.monotonic_ns())["HYPE"]["live"]
-            assert "BTC holds it (another dashboard tab)" in hype["families"]["book"]["reason"]
+            assert ("BTC holds it (another dashboard tab, which keeps it for up to a minute after it closes)"
+                    in hype["families"]["book"]["reason"])
             m.release(lease["id"])
             assert await _until(lambda: relay.closed == 1, timeout=4)
             assert m.tool_clients == {} and relay.switches == [] and m.live.views.get("BTC") == "full"
@@ -682,3 +688,74 @@ def test_the_status_served_to_the_tab_carries_the_full_market_and_the_tabs():
             stop.set()
             await asyncio.gather(*tasks)
     asyncio.run(run())
+
+
+# --- the wanted view and its rule are read under one lock; the tab records are capped --------------------------------
+def test_decide_reads_the_wanted_view_and_the_rule_under_one_lock():
+    """The transport goes by the wanted view and by_click together (demand.decide), read under one lock, so a click
+    landing between two reads can't pair a change the tabs made with the click's short spacing, or a click with the
+    long one. want() and by_click() stay for the status and the tests; a tool's fixed demand decides (its view, False)."""
+    d = Demand(MARKETS, linger_s=60, grace_s=5)
+    d.panel("BTC", now=0.0, tab="a")
+    d.panel("HYPE", now=1.0, tab="b", changed=True)
+    real, entries = d._lock, []
+
+    class Counting:
+        def __enter__(self):
+            entries.append(1)
+            return real.__enter__()
+
+        def __exit__(self, *exc):
+            return real.__exit__(*exc)
+    d._lock = Counting()
+    assert d.decide(1.5) == (("HYPE", MARKETS), True) and len(entries) == 1
+    assert (d.want(1.5), d.by_click(1.5)) == d.decide(1.5) and len(entries) == 4
+    d.switched(2.0, "HYPE")
+    d.panel("BTC", now=62.0, tab="a")                   # tab b expired: BTC by the tabs' polls, the long wait
+    entries.clear()
+    assert d.decide(62.0) == (("BTC", MARKETS), False) and len(entries) == 1
+    assert d.status(62.0)["full_by_click"] is False
+    assert transport.FixedDemand("xyz:SP500", []).decide(62.0) == (("xyz:SP500", []), False)
+    # The transport reads both through decide (at the connect and in the switch loop), never one after the other.
+    src = (ROOT / "hl_desk" / "node" / "transport.py").read_text()
+    assert "demand.decide(" in src and "demand.by_click(" not in src and "chosen_at" not in src
+
+
+def test_the_tab_records_are_capped_and_the_holder_is_never_dropped():
+    """At most MAX_TABS (32) tab records are kept: a 33rd id within the linger replaces the record seen least recently,
+    never the one holding the full market (by its click, or as the record on it seen last), so the full view stays
+    where it was and a poll's work stays bounded. A poll from a known id never drops anyone."""
+    from hl_desk.node.demand import MAX_TABS
+    assert MAX_TABS == 32
+    d = Demand(MARKETS, linger_s=60, grace_s=5)
+    d.panel("BTC", now=0.0, tab="holder", changed=True)             # the click that chose BTC: seen least recently
+    for i in range(31):
+        d.panel("HYPE", now=1.0 + i, tab=f"t{i}")                   # 31 tabs on HYPE: 32 records in all
+    st = d.status(32.0)
+    assert st["tabs"] == {"count": 32, "markets": ["BTC", "HYPE"], "on_full": 1} and st["full_market"] == "BTC"
+    d.panel("HYPE", now=33.0, tab="t31")                            # a 33rd id at the cap
+    st = d.status(33.0)
+    assert st["tabs"] == {"count": 32, "markets": ["BTC", "HYPE"], "on_full": 1} and st["full_market"] == "BTC"
+    assert "holder" in d.tabs and "t0" not in d.tabs and "t31" in d.tabs     # t0: seen least recently after the holder
+    d.panel("HYPE", now=34.0, tab="t1")                             # a known id: nothing dropped
+    assert len(d.tabs) == 32 and "holder" in d.tabs
+    for i in range(32, 60):
+        d.panel("HYPE", now=35.0 + (i - 32) * 0.5, tab=f"t{i}")      # 28 more new ids: the holder stays through all
+    assert len(d.tabs) == 32 and "holder" in d.tabs and d.status(49.0)["full_market"] == "BTC"
+    assert d.status(49.0)["tabs"]["on_full"] == 1
+    # Without a click the holder is the record on the full market seen last: with every tab on it, another one goes,
+    # and the full market stays.
+    d2 = Demand(MARKETS, linger_s=600, grace_s=5)
+    for i in range(32):
+        d2.panel("BTC", now=float(i), tab=f"b{i}")                  # all on BTC, chosen by the tabs' polls
+    assert d2.status(32.0)["full_market"] == "BTC" and d2.status(32.0)["tabs"]["on_full"] == 32
+    d2.panel("HYPE", now=40.0, tab="h0")
+    assert len(d2.tabs) == 32 and "b0" not in d2.tabs and "b31" in d2.tabs
+    assert d2.status(40.0)["full_market"] == "BTC"
+    assert d2.status(40.0)["tabs"] == {"count": 32, "markets": ["BTC", "HYPE"], "on_full": 31}
+    # A record past the linger goes by expiry, so a new id then needs no eviction.
+    d3 = Demand(MARKETS, linger_s=60, grace_s=5)
+    for i in range(32):
+        d3.panel("BTC", now=float(i), tab=f"c{i}")
+    d3.panel("HYPE", now=61.0, tab="late")                          # c0 expired a moment ago: nothing else dropped
+    assert len(d3.tabs) == 32 and "c0" not in d3.tabs and "c1" in d3.tabs and "late" in d3.tabs
