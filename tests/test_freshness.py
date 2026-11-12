@@ -6,6 +6,9 @@ inside and just past its limit, on the monotonic clock.
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
 
 from hl_desk import schema
@@ -218,3 +221,91 @@ def test_source_time_ahead_of_local_time_breaks_the_clock_relationship():
     ms.on_book(book_msg("BTC", T0 + 1100, FAST, FAST_ASK), 0, T0)
     f = desk.build_snapshot(1, T0)["markets"]["BTC"]["freshness"]["book_fast"]
     assert f["status"] == "unverified" and "ahead of local time" in f["reason"]
+
+
+# --- the clock bound's basis (release 1.0.1): macOS assumes 250 ms and says so; nowhere else is a bound assumed --
+
+MACOS_BASIS = ("assumed 250 ms: macOS doesn't report its clock error bound to this plugin (it keeps time with "
+               "Apple's time servers); set clock_error_bound_ms to override")
+
+
+def _forget_clock(clock):
+    clock._CACHE.update(at=-1e9, value=None, basis=None)
+
+
+def test_macos_assumes_a_250_ms_clock_bound_and_says_so(monkeypatch):
+    from hl_desk import clock, tools
+    monkeypatch.setattr(sys, "platform", "darwin")
+    _forget_clock(clock)
+    assert clock.os_bound() == (0.25, MACOS_BASIS)
+    assert clock.ClockBound(None).get() == (0.25, MACOS_BASIS)
+    # judged like a known bound: the fast book (source-age limit 5 s) is fresh at 4.7 s and delayed at 5.3 s; every
+    # freshness field, the snapshot's clock_relationship and hl_status carry the basis, so the assumption is stated
+    desk = make_desk(clock_bound_s=None)
+    ms = desk.markets["BTC"]
+    ms.on_connect(1)
+    ms.on_book(book_msg("BTC", T0, FAST, FAST_ASK), 0, T0)
+    snap = desk.build_snapshot(1, T0 + 4700)
+    f = snap["markets"]["BTC"]["freshness"]["book_fast"]
+    assert f["status"] == "fresh" and f["clock_bound_s"] == 0.25 and f["clock_bound_basis"] == MACOS_BASIS
+    assert snap["clock_relationship"] == {"bound_s": 0.25, "basis": MACOS_BASIS}
+    assert tools.hl_status(snap, {})["clock_relationship"] == {"bound_s": 0.25, "basis": MACOS_BASIS}
+    assert desk.build_snapshot(2, T0 + 5300)["markets"]["BTC"]["freshness"]["book_fast"]["status"] == "delayed"
+
+
+@pytest.mark.parametrize("state,status,maxerror_us,expected", [
+    (5, 0x0040, 500_000, (None, "the system clock isn't synchronized (adjtimex), so its error bound is unknown")),   # TIME_ERROR
+    (0, 0x0040, 500_000, (None, "the system clock isn't synchronized (adjtimex), so its error bound is unknown")),   # STA_UNSYNC
+    (0, 0, 123_456, (0.123456, "kernel maximum clock error (adjtimex maxerror, NTP-synchronized)")),
+])
+def test_linux_reads_adjtimex_and_assumes_nothing_when_unsynchronized(monkeypatch, state, status, maxerror_us, expected):
+    from hl_desk import clock
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    class Libc:
+        def adjtimex(self, ref):        # ref is ctypes.byref(tx); the kernel fills the struct and returns the state
+            ref._obj.status, ref._obj.maxerror = status, maxerror_us
+            return state
+
+    monkeypatch.setattr(clock, "_libc", Libc)
+    _forget_clock(clock)
+    try:
+        assert clock.os_bound() == expected
+        assert clock.ClockBound(None).get() == expected
+    finally:
+        _forget_clock(clock)            # the fake's answer must not sit in the 10 s cache for later tests
+
+
+def test_another_os_has_no_bound_and_no_assumption(monkeypatch):
+    from hl_desk import clock
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert clock.os_bound() == (None, "the OS (win32) doesn't report a clock error bound to this plugin")
+    assert clock.ClockBound(None).get()[0] is None
+
+
+def test_the_setting_overrides_the_macos_assumption(monkeypatch):
+    from hl_desk import clock
+    from hl_desk.config import from_settings
+    monkeypatch.setattr(sys, "platform", "darwin")
+    cfg = from_settings({"clock_error_bound_ms": 100}.get)
+    assert cfg.clock_bound_s == 0.1
+    assert clock.ClockBound(cfg.clock_bound_s).get() == (0.1, "configured clock_error_bound_ms")
+    assert from_settings({"clock_error_bound_ms": 0}.get).clock_bound_s is None          # 0 = ask the OS
+    assert clock.ClockBound(None).get() == (0.25, MACOS_BASIS)
+    desk = make_desk(clock_bound_s=cfg.clock_bound_s)
+    ms = desk.markets["BTC"]
+    ms.on_connect(1)
+    ms.on_book(book_msg("BTC", T0, FAST, FAST_ASK), 0, T0)
+    snap = desk.build_snapshot(1, T0 + 200)
+    assert snap["clock_relationship"] == {"bound_s": 0.1, "basis": "configured clock_error_bound_ms"}
+    assert snap["markets"]["BTC"]["freshness"]["book_fast"]["clock_bound_basis"] == "configured clock_error_bound_ms"
+
+
+def test_the_basis_is_shown_in_the_tab_tooltip_and_named_in_the_docs():
+    root = Path(__file__).resolve().parent.parent
+    for rel in ("dashboard/src/app.js", "dashboard/dist/index.js"):
+        src = (root / rel).read_text()
+        assert '"clock bound: "' in src and "f.clock_bound_basis" in src, rel
+    for rel in ("plugin.yaml", "README.md", "schema/metrics.v1.json", "docs/SNAPSHOT.md"):
+        text = (root / rel).read_text()
+        assert "macOS" in text and "250 ms" in text and "clock_error_bound_ms" in text, rel

@@ -52,7 +52,8 @@ SCHEMAS = {
     "hl_status": {
         "name": "hl_status",
         "description": ("Status of the hyperliquid-desk collector and every followed market: provenance (LIVE/REPLAY/SYNTHETIC), "
-                        "freshness of each feed, coverage and gaps, clock skew, unsupported markets, and which panels need node mode."),
+                        "freshness of each feed, coverage and gaps, clock skew, the clock bound and its basis (clock_relationship), "
+                        "unsupported markets, and which panels need node mode."),
         "parameters": {"type": "object", "properties": {"market": {"type": "string", "description": "Optional: one market only."},
                                                         "snapshot_id": _SNAP_PROP}},
     },
@@ -264,7 +265,10 @@ def hl_status(snap: dict, args: dict, rt=None) -> dict:
             "panels_needing_node_mode": ms["node"]["panels"],
         }
     return {"tool": "hl_status", "ok": True, "snapshot_id": snap["snapshot_id"], "snapshot_time": snap["built_at"],
-            "mode": snap["mode"], **_served(snap), "collector": snap["collector"], "markets": markets,
+            "mode": snap["mode"], **_served(snap), "collector": snap["collector"],
+            # the clock bound every source-age judgement used and where it came from (the kernel, the setting, or
+            # the macOS assumption), so an assumed bound is stated at the top of the status answer
+            "clock_relationship": snap.get("clock_relationship"), "markets": markets,
             "unsupported_markets": snap.get("unsupported_markets", []), "metadata": snap.get("metadata"),
             "schema": snap["schema"], "disclaimer": DISCLAIMER}
 

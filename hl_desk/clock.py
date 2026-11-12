@@ -3,9 +3,13 @@
 A source timestamp is recent only if local_now - source_time, widened by the
 local clock's error bound, is within the field's source-age limit. The bound
 comes from the operating system when it reports one (Linux adjtimex: the
-kernel's maximum error while NTP-synchronized), or from the plugin setting
-clock_error_bound_ms. With no known bound, nothing source-timestamped can be
-fresh: it is unverified. Hyperliquid's own source timestamps are taken as
+kernel's maximum error while NTP-synchronized), from the plugin setting
+clock_error_bound_ms, or, on macOS only, from an assumption (release 1.0.1):
+macOS doesn't report its clock error bound to this plugin and keeps time with
+Apple's time servers out of the box, so 250 ms is assumed and the basis string
+says so; the setting overrides it. With no known bound (an unsynchronized Linux
+clock, any other OS) the plugin assumes nothing: nothing source-timestamped can
+be fresh, it is unverified. Hyperliquid's own source timestamps are taken as
 accurate; that is an assumption, stated in the schema.
 """
 
@@ -17,6 +21,12 @@ import time
 
 TIME_ERROR = 5
 STA_UNSYNC = 0x0040
+# macOS reports no clock error bound to this plugin (no adjtimex); out of the box it keeps time with Apple's time
+# servers, so a bound is assumed rather than withholding every source-timestamped value. The basis says it is
+# assumed and names the override. Nowhere else is a bound assumed.
+ASSUMED_DARWIN_BOUND_S = 0.25
+ASSUMED_DARWIN_BASIS = ("assumed 250 ms: macOS doesn't report its clock error bound to this plugin (it keeps time "
+                        "with Apple's time servers); set clock_error_bound_ms to override")
 _CACHE: dict = {"at": 0.0, "value": None, "basis": None}
 
 
@@ -46,7 +56,10 @@ def _libc():
 
 
 def os_bound() -> tuple[float | None, str]:
-    """(bound in seconds or None, basis). Read-only query of the kernel clock state (modes=0)."""
+    """(bound in seconds or None, basis). Read-only query of the kernel clock state (modes=0) on Linux; on macOS
+    the assumed bound (ASSUMED_DARWIN_BASIS); on any other OS none."""
+    if sys.platform == "darwin":
+        return ASSUMED_DARWIN_BOUND_S, ASSUMED_DARWIN_BASIS
     if not sys.platform.startswith("linux"):
         return None, f"the OS ({sys.platform}) doesn't report a clock error bound to this plugin"
     now = time.monotonic()
@@ -68,7 +81,8 @@ def os_bound() -> tuple[float | None, str]:
 
 
 class ClockBound:
-    """fixed_s: a configured bound (setting clock_error_bound_ms, or a test value); otherwise the OS bound."""
+    """fixed_s: a configured bound (setting clock_error_bound_ms, or a test value); otherwise the OS bound, which on
+    macOS is the assumed one (os_bound)."""
 
     def __init__(self, fixed_s: float | None = None) -> None:
         self.fixed_s = fixed_s

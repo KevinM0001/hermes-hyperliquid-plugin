@@ -18,8 +18,9 @@
  * - only the documented plugin SDK: SDK.React, SDK.hooks, SDK.fetchJSON, SDK.buildWsUrl (the Ask Hermes
  *   card's JSON-RPC socket, /api/ws: session.create and prompt.submit), SDK.api.getModelOptions and
  *   SDK.api.getModelInfo (its model pick), and window.__HERMES_PLUGINS__.register / registerSlot (the Chat
- *   page's chat:top strip). Nothing is loaded from the network except this plugin's own API routes and the
- *   dashboard's own socket.
+ *   page's chat:top strip); the profile name the host writes on this bundle's script element is read once at
+ *   load, to keep that pick per profile. Nothing is loaded from the network except this plugin's own API routes
+ *   and the dashboard's own socket.
  */
 (function () {
   "use strict";
@@ -45,6 +46,12 @@
 
   const PLUGIN = "hyperliquid-desk";
   const API = "/api/plugins/" + PLUGIN;
+  // The management profile this bundle was loaded for: the host names it on the bundle's script element (the
+  // attribute its own registry reads), so what this browser keeps for one profile's page never reaches another's.
+  // Empty when the host named none.
+  const HD_PROFILE = (function () {
+    try { const s = document.currentScript; return (s && s.getAttribute("data-hermes-profile")) || ""; } catch (e) { return ""; }
+  })();
   const POLL_MS = 1000;
   const LATEST_MAX_S = 30;  // the screen's allowance (Kevin, Nov 10): a snapshot older than this on screen is no longer current
   const WALLET_WINDOWS = ["1m", "5m", "15m"];
@@ -224,6 +231,9 @@
       f.source_time ? "source time: " + f.source_time : null,
       isNum(f.progress_age_s) ? "progress age: " + f.progress_age_s + " s" : null,
       isNum(f.max_age_s) ? "max age: " + f.max_age_s + " s" : null,
+      // the clock bound that widened the source-age test and where it came from (the kernel, the setting, or the
+      // macOS assumption), so an assumed bound is never silent
+      f.clock_bound_basis ? "clock bound: " + (isNum(f.clock_bound_s) ? f.clock_bound_s + " s" : "unknown") + " \u00b7 " + f.clock_bound_basis : null,
       f.reason ? "reason: " + f.reason : null].filter(Boolean).join("\n");
   }
 
@@ -1799,16 +1809,17 @@
       h("div", { className: flagged ? "hd-sizecheck-sum" : "hd-small hd-dim" },
         flagged ? h(Fragment, null, h("b", null, "Size check: "), intf(flagged) + " of " + intf(rows.length) + " bands are mostly one order (highlighted): most of their stated size is a single order.")
           : "Size check: no band below is mostly one order."),
-      h("div", { className: "hd-scroll hd-stops-scroll" },
+      h("div", { className: "hd-scroll hd-stops-scroll hd-np-scroll" },
         h("table", { className: "hd-table hd-stops" }, head(true),
           h("tbody", null, body.length ? body : h("tr", null, h("td", { colSpan: 7, className: "hd-dim" }, "No waiting trigger orders within the rows' range."))))),
-      h("table", { className: "hd-table hd-stops hd-stops-out" }, head(false),
-        h("tbody", null, outside.map(function (o) {
-          const r = out[o[0]];
-          return h("tr", { key: o[0], className: r && r.dominated ? "hd-dominated" : undefined },
-            h("td", { colSpan: 3 }, o[1]),
-            r ? stopCells(r) : h("td", { colSpan: 4 }, missing()));
-        }))),
+      h("div", { className: "hd-scroll hd-np-scroll" },
+        h("table", { className: "hd-table hd-stops hd-stops-out" }, head(false),
+          h("tbody", null, outside.map(function (o) {
+            const r = out[o[0]];
+            return h("tr", { key: o[0], className: r && r.dominated ? "hd-dominated" : undefined },
+              h("td", { colSpan: 3 }, o[1]),
+              r ? stopCells(r) : h("td", { colSpan: 4 }, missing()));
+          })))),
       h("div", { className: cx("hd-small", accOk ? null : "hd-tone-text-bad") },
         h("b", null, "Accounted: "), isNum(acc.waiting_triggers) ? intf(acc.waiting_triggers) + " waiting triggers, " : "waiting count not in snapshot, ",
         isNum(acc.placed) ? intf(acc.placed) + " placed" : "placed count not in snapshot",
@@ -1874,7 +1885,7 @@
       h("div", { className: "hd-small" }, h("b", null, "Definition: "), wl.definition || "not in snapshot",
         isNum(wl.observed_since_ms) ? h("span", { className: "hd-dim" }, " \u00b7 observed since " + hmsms(wl.observed_since_ms) + " UTC") : null),
       h("div", { className: "hd-subhead" }, "Current walls"),
-      h("div", { className: "hd-scroll hd-np-walls-scroll" },
+      h("div", { className: "hd-scroll hd-np-walls-scroll hd-np-scroll" },
         h("table", { className: "hd-table hd-walls hd-np-walls" }, wallCols(),
           wallHead({ timeLabel: "Placed (UTC)", timeTitle: "when the order was placed (UTC), and its age at the book time", sizeTitle: "the order's resting size at the book time" }),
           h("tbody", null, cur.length ? cur.map(function (w) {
@@ -1891,7 +1902,7 @@
           }) : none("No order meets the definition right now.")))),
       h("div", { className: "hd-subhead" }, "Recently gone",
         h("span", { className: "hd-np-subnote" }, "size: the peak while it was a wall \u00b7 notional: not in the snapshot once a wall has gone")),
-      h("div", { className: "hd-scroll hd-walls-gone hd-np-walls-scroll" },
+      h("div", { className: "hd-scroll hd-walls-gone hd-np-walls-scroll hd-np-scroll" },
         h("table", { className: "hd-table hd-walls hd-np-walls" }, wallCols(),
           wallHead({ timeLabel: "Seen (UTC)", timeTitle: "first seen as a wall to when it left the list (UTC)", sizeTitle: "the order's peak size while it was a wall" }),
           h("tbody", null, gone.length ? gone.map(function (w, i) {
@@ -1946,7 +1957,7 @@
   // sentences quoted verbatim, the exclusions it counted and the census of the waiting set. Everything is
   // market.node.live.stops.{map, clusters, exclusions, census} and thinning (schema 1.3.0); nothing is computed here.
   // Every notional and ratio is a lower bound where orders report no size; a null is shown with its reason, never 0.
-  function walkPct(v) { return isNum(v) ? String(v) + "%" : "?"; }     // as served (4 significant figures), never re-rounded
+  function walkPct(v) { return !isNum(v) ? "?" : (v > 0 && v < 0.005) ? "<0.01%" : num(v, 2, 2) + "%"; }     // two decimals (release 1.0.1): the served 4 significant figures (0.9153, 7.947, 11.41) printed at one width
   function countOf(x) { return isNum(x) ? x : (x && isNum(x.orders) ? x.orders : null); }
   const CAT_LABEL = { sell_stop_on_fall: "sell stops", buy_take_profit_on_fall: "buy take-profits", buy_stop_on_rise: "buy stops", sell_take_profit_on_rise: "sell take-profits" };
   function catText(by) {
@@ -1978,7 +1989,7 @@
       h("div", { className: "hd-wt-title" }, h("b", { className: isFall ? "hd-ask" : "hd-bid" }, side.label || (isFall ? "Sell-side triggers" : "Buy-side triggers")),
         h("span", { className: "hd-dim", title: typeof side.members === "string" ? side.members : "" }, isFall ? " fire on a fall, into the bids below" : " fire on a rise, into the asks above",
           isNum(side.depth_total_usd) ? " \u00b7 " + usd(side.depth_total_usd) + " resting out to 10%" : "")),
-      h("div", { className: "hd-scroll" },
+      h("div", { className: "hd-scroll hd-np-scroll" },
         h("table", { className: "hd-table hd-thin hd-smap" },
           h("thead", null, h("tr", null,
             h("th", { scope: "col" }, "Band"), h("th", { scope: "col", className: "hd-r", title: "the edge the move reaches first" }, "From"),
@@ -2446,7 +2457,7 @@
       h("div", { className: "hd-wt-title" }, h("b", { className: isBid ? "hd-bid" : "hd-ask" }, isBid ? "Bids below" : "Asks above"),
         h("span", { className: "hd-dim" }, " the current price")),
       h(ThinDrop, { d: s.sharpest_drop, side: props.side }),
-      h("div", { className: "hd-scroll" },
+      h("div", { className: "hd-scroll hd-np-scroll" },
         h("table", { className: "hd-table hd-thin" },
           h("thead", null, h("tr", null,
             h("th", { scope: "col" }, "Band"), h("th", { scope: "col", className: "hd-r" }, "Price range"),
@@ -3932,7 +3943,9 @@
   // JSON-RPC socket (/api/ws; the URL comes from SDK.buildWsUrl, the way the plugin SDK says a plugin must open a
   // socket; the token is never read here) and streams the answer into the panel. The session is a normal Hermes chat,
   // kept in the Chat list and openable there; the model is the dashboard's configured one unless another is picked
-  // in the panel, for that session only (nothing is written to the configuration). The tab adds nothing to the answer.
+  // in the panel: the pick is kept in this browser tab's session storage for this profile (release 1.0.1), so the
+  // Desk/Node page switch, which unmounts the card, doesn't drop it; nothing is written to the configuration. The
+  // tab adds nothing to the answer.
   const HD_ASK_EVENT = "hyperliquid-desk:ask";
   function askInPage(question) {
     if (!window.__hdAskPanel || typeof window.CustomEvent !== "function") return false;
@@ -4051,6 +4064,25 @@
   }
   // </pure:mdLite>
 
+  // <pure:hermesModelChip> The chip beside the Ask Hermes title names the model the next question goes to: the
+  // model of the picked choice (the select's value, "provider|model"), else the dashboard's, with its name when known.
+  function hermesModelChip(choice, defaultModel) {
+    const picked = choice ? String(choice).split("|")[1] : "";
+    return "model \u00b7 " + (picked ? picked : "dashboard's" + (defaultModel ? " (" + defaultModel + ")" : ""));
+  }
+  // </pure:hermesModelChip>
+
+  // The card's model pick, kept in this browser tab's session storage for this profile (release 1.0.1): the card
+  // unmounts when the Node page replaces the Desk page, and the pick used to return to the dashboard's model on
+  // every switch. Guarded: a blocked storage keeps the pick for the card's life only.
+  const HD_MODEL_KEY = "hyperliquid-desk.hermes-model:" + HD_PROFILE;
+  function keptModelChoice() {
+    try { return window.sessionStorage.getItem(HD_MODEL_KEY) || ""; } catch (e) { return ""; }
+  }
+  function keepModelChoice(v) {
+    try { if (v) window.sessionStorage.setItem(HD_MODEL_KEY, v); else window.sessionStorage.removeItem(HD_MODEL_KEY); } catch (e) { /* storage blocked */ }
+  }
+
   function HermesPanel(props) {
     const r = props.resp;
     const m = props.m;
@@ -4066,7 +4098,8 @@
     const [tick, setTick] = useState(0);
     const [modelInfo, setModelInfo] = useState(null);
     const [choices, setChoices] = useState([]);
-    const [choice, setChoice] = useState("");
+    const [choice, setChoiceState] = useState(keptModelChoice);
+    const setChoice = useCallback(function (v) { setChoiceState(v); keepModelChoice(v); }, []);
     const chatRef = useRef(null);
     const latest = useRef({});
     latest.current = { name: name, choice: choice };
@@ -4131,7 +4164,13 @@
         Promise.resolve().then(function () { return SDK.api.getModelInfo(); }).then(setModelInfo).catch(function () {});
       }
       if (typeof SDK.api.getModelOptions === "function") {
-        Promise.resolve().then(function () { return SDK.api.getModelOptions(); }).then(function (res) { setChoices(modelChoices(res)); }).catch(function () {});
+        Promise.resolve().then(function () { return SDK.api.getModelOptions(); }).then(function (res) {
+          const cs = modelChoices(res);
+          setChoices(cs);
+          // A kept pick the dashboard no longer offers (its provider unconfigured since) returns to the dashboard's.
+          const kept = latest.current.choice;
+          if (kept && !cs.some(function (c) { return c.provider + "|" + c.model === kept; })) setChoice("");
+        }).catch(function () { if (latest.current.choice) setChoice(""); });
       }
     }, []);
     const defaultQ = askQuestion("market", name, r.snapshot_id);
@@ -4141,10 +4180,11 @@
       why: h("p", null, "Ask Hermes sends the question, with the snapshot ID on screen, to the agent through the dashboard's own chat " +
         "socket and streams the answer here; the agent uses the hyperliquid commentary skill and the plugin's tools, and the tab adds " +
         "nothing. The session is a normal Hermes chat: open it in the Chat page to continue. The model is the dashboard's configured " +
-        "one unless another configured model is picked here, for that session only. Nothing in the answer is a forecast; the skill " +
-        "says so itself."),
-      badges: h("span", { className: "hd-chip hd-tone-info", title: modelInfo ? JSON.stringify(modelInfo) : "" },
-        "model \u00b7 " + (modelInfo && modelInfo.model ? modelInfo.model : "the dashboard's"))
+        "one unless another configured model is picked here; the pick applies to the questions asked from this page, stays while " +
+        "this browser tab is open and changes no configuration. Nothing in the answer is a forecast; the skill says so itself."),
+      badges: h("span", { className: "hd-chip hd-tone-info",
+        title: choice ? "picked here for this page's questions; the dashboard's configured model is unchanged" : (modelInfo ? JSON.stringify(modelInfo) : "") },
+        hermesModelChip(choice, modelInfo && modelInfo.model))
     },
     h("div", { className: "hd-hs-row" },
       h("button", { type: "button", className: "hd-btn hd-btn-primary", disabled: !canChat || busy, onClick: function () { start(defaultQ); } },

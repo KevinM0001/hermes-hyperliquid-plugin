@@ -159,3 +159,90 @@ def test_the_footer_drops_the_two_sentences():
     assert "Unavailable values show their reason, never 0." not in APP
     assert "A panel built on the node book shows INVALID while the book is invalid or crossed." not in APP
     assert 'h("span", { className: "hd-dim" }, "Descriptive public data, not trade advice.")' in APP
+
+
+# ---- the node tables on a laptop (release 1.0.1): the stop map's WALK column was clipped at the right edge
+
+def test_the_stop_map_sides_stack_under_1500px_and_the_wide_node_tables_scroll_sideways():
+    """Below about 1500 px the stop map's two band tables stack, each whole without scrolling; wider, the layout is as
+    it was (side by side, each side flex: 1 1 520px). Every wide node table's wrapper (the two stop map sides, the two
+    resting-depth sides, the two waiting-stops tables, the two Wall watch tables) and the census grid scroll sideways
+    on a thin bar, so the last column is reachable at any width."""
+    stack = re.search(r"@media \(max-width: 1500px\) \{ \.hd-smap-pair > \.hd-smap-side \{([^}]*)\} \}", CSS).group(1)
+    assert "flex-basis: 100%" in stack
+    assert ".hd-thin-side { flex: 1 1 520px; min-width: 0;" in CSS                   # the wide layout keeps its basis
+    assert ".hd-thin-pair { display: flex; flex-wrap: wrap;" in CSS
+    rule = re.search(r"\.hd-np-scroll \{([^}]*)\}", CSS).group(1)
+    assert "overflow-x: auto" in rule and "scrollbar-width: thin" in rule
+    kvs = re.search(r"\.hd-smap-kvs \{([^}]*)\}", CSS).group(1)
+    assert "overflow-x: auto" in kvs and "scrollbar-width: thin" in kvs
+    assert 'className: "hd-thin-pair hd-smap-pair"' in _component("StopMapPanel")
+    assert 'className: "hd-thin-side hd-smap-side"' in _component("StopMapSide")
+    for name, n in (("StopMapSide", 1), ("ThinSide", 1), ("StopsBody", 2), ("WallsBody", 2)):
+        body = _component(name)
+        assert len(re.findall(r'className: "hd-scroll[^"]* hd-np-scroll"', body)) == n, name
+        assert 'className: "hd-scroll"' not in body, name                             # no table wrapper left without it
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the tab's pure function")
+def test_walk_shares_print_at_a_fixed_two_decimals():
+    """The served ratio_pct keeps its 4 significant figures (0.9153, 7.947, 11.41); the WALK column, the band tooltips
+    and the chart's band texts print it at two decimals, one width per column, and a null stays "?"."""
+    src = "".join(re.search(p, APP, re.S).group(0) for p in (
+        r"  function isNum\(v\) \{[^\n]*\n", r"  function num\(v, maxFrac, minFrac\) \{.*?\n  \}\n", r"  function walkPct\(v\) \{[^\n]*\n"))
+    cases = {"a": 0.9153, "b": 7.947, "c": 11.41, "d": 98, "e": 21.17, "f": 100, "g": 1234.5, "h": None, "i": "x", "j": 0.004167, "k": 0}
+    script = (src + "\nconst cases = " + json.dumps(cases) + ";\n"
+              "const out = {}; for (const k in cases) out[k] = walkPct(cases[k]);\n"
+              "process.stdout.write(JSON.stringify(out));\n")
+    r = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, timeout=30, check=True)
+    assert json.loads(r.stdout) == {"a": "0.92%", "b": "7.95%", "c": "11.41%", "d": "98.00%", "e": "21.17%", "f": "100.00%",
+                                    "g": "1,234.50%", "h": "?", "i": "?", "j": "<0.01%", "k": "0.00%"}
+    side = _component("StopMapSide")
+    assert "walkPct(w.ratio_pct)" in side and "walkPct(w.ratio_pct_est)" in side
+    assert "walkPct(w.ratio_pct)" in _component("bandTip")
+    assert 'String(v) + "%"' not in APP
+
+
+# ---- release 1.0.1: the Ask Hermes card's model chip follows the pick, and the pick survives the Desk/Node switch
+
+MDOT = chr(0xB7)   # the middle dot in the chip's text
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the tab's pure function")
+def test_hermes_model_chip_names_the_picked_model_else_the_dashboards():
+    """The chip beside the card's title names the model the next question goes to: the picked model's name, else
+    "dashboard's (<default>)" with the default's name when known (release 1.0.1: the chip used to keep showing the
+    default after a pick, while the modal and the session used the pick)."""
+    fn = re.search(r"// <pure:hermesModelChip>.*?\n(.*?)  // </pure:hermesModelChip>", APP, re.S).group(1)
+    cases = {"picked": ["provider-a|model-one", "model-default"], "default_known": ["", "model-default"],
+             "default_unknown": ["", None], "picked_no_default": ["provider-b|model-two", None],
+             "kept_without_a_bar": ["garbage", "model-default"]}
+    script = (fn + "\nconst cases = " + json.dumps(cases) + ";\n"
+              "const out = {}; for (const k in cases) out[k] = hermesModelChip(...cases[k]);\n"
+              "process.stdout.write(JSON.stringify(out));\n")
+    r = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, timeout=30, check=True)
+    assert json.loads(r.stdout) == {
+        "picked": "model " + MDOT + " model-one",
+        "default_known": "model " + MDOT + " dashboard's (model-default)",
+        "default_unknown": "model " + MDOT + " dashboard's",
+        "picked_no_default": "model " + MDOT + " model-two",
+        "kept_without_a_bar": "model " + MDOT + " dashboard's (model-default)"}
+
+
+def test_hermes_card_chip_follows_the_select_and_the_pick_survives_a_page_switch():
+    """The chip is built from the select's value; the pick starts from what this browser tab kept for this profile
+    and every pick is kept (session storage, guarded both ways, under a key that names the profile the host wrote
+    on the bundle's script element), so the Node page, which unmounts the card, no longer resets it; a kept pick
+    the dashboard no longer offers returns to the dashboard's model; the modal's badge is as it was."""
+    panel = _component("HermesPanel")
+    assert "hermesModelChip(choice, modelInfo && modelInfo.model)" in panel
+    assert "useState(keptModelChoice)" in panel
+    assert "const setChoice = useCallback(function (v) { setChoiceState(v); keepModelChoice(v); }, []);" in panel
+    assert "onChange: function (e) { setChoice(e.target.value); }" in panel
+    assert 'if (kept && !cs.some(function (c) { return c.provider + "|" + c.model === kept; })) setChoice("");' in panel
+    assert '(sess && sess.info && sess.info.model) || (choice ? choice.split("|")[1] : (modelInfo && modelInfo.model ? modelInfo.model : "the dashboard\'s model"))' in panel
+    assert '? modelInfo.model : "the dashboard\'s"))' not in panel          # the old chip, the default whatever the pick, is gone
+    assert 'const HD_MODEL_KEY = "hyperliquid-desk.hermes-model:" + HD_PROFILE;' in APP
+    assert 'try { return window.sessionStorage.getItem(HD_MODEL_KEY) || ""; } catch (e) { return ""; }' in APP
+    assert 'try { if (v) window.sessionStorage.setItem(HD_MODEL_KEY, v); else window.sessionStorage.removeItem(HD_MODEL_KEY); } catch (e)' in APP
+    assert 'return (s && s.getAttribute("data-hermes-profile")) || "";' in APP

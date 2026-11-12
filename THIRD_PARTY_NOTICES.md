@@ -1,5 +1,7 @@
 # Third-party notices
 
+The MIT license in `LICENSE` covers the plugin's own code. The bundled TradingView Lightweight Charts library keeps its own Apache License 2.0, described below and kept in `dashboard/vendor/lightweight-charts/`.
+
 ## TradingView Lightweight Charts™ 5.2.1 (bundled)
 
 ```
