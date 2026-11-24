@@ -16,7 +16,8 @@
  * - no order code: the only actions are the collector's start, stop and restart (POST), and the
  *   tab never starts the collector by itself;
  * - only the documented plugin SDK: SDK.React, SDK.hooks, SDK.fetchJSON, SDK.buildWsUrl (the Ask Hermes
- *   card's JSON-RPC socket, /api/ws: session.create and prompt.submit), SDK.api.getModelOptions and
+ *   card's JSON-RPC socket, /api/ws: session.create and prompt.submit), SDK.authedFetch (one binary GET of this
+ *   plugin's own alert-sound route, the file named in the alert_sound_file setting), SDK.api.getModelOptions and
  *   SDK.api.getModelInfo (its model pick), and window.__HERMES_PLUGINS__.register / registerSlot (the Chat
  *   page's chat:top strip); the profile name the host writes on this bundle's script element is read once at
  *   load, to keep that pick per profile. Nothing is loaded from the network except this plugin's own API routes
@@ -105,6 +106,7 @@
     if (!e) return "unknown error";
     return e.message || String(e);
   }
+  function noop() { /* a settled promise that needs no handling */ }
 
   // ------------------------------------------------------------------ formatting only
 
@@ -369,6 +371,11 @@
     return base + "what is " + market + " doing, and what does the data say for and against a long and a short right now, " +
       "with the risks and what is unavailable? Use the hyperliquid commentary skill.";
   }
+  // The ready question for one event of the Alerts list (the shape the Flow notes' ask buttons use). Formatting only.
+  function askEventQuestion(a, resp) {
+    return "Using snapshot " + (resp ? resp.snapshot_id : "?") + ", explain this " + a.market + " event at " + hms(a.at_ms) + " UTC: " +
+      a.text + ". Use the hyperliquid commentary skill.";
+  }
   function chatPath() {
     const p = window.location.pathname || "/";
     const i = p.indexOf("/" + PLUGIN);
@@ -490,6 +497,24 @@
         h("b", null, "Last poll failed"), " at " + localClock(props.pollErr.at) + " (local): " + props.pollErr.message + ". ",
         "No snapshot received yet."));
     }
+    // New move alerts (schema alerts/move), newest first, at most three, each with the move when it fired and an ask
+    // button; dismiss hides them until the next new one. Which alerts are shown is moveAlertPlayback's decision
+    // (AppInner's reducer effect); this is formatting only.
+    if (props.moves && props.moves.length) {
+      const newest = props.moves[0];
+      out.push(h("div", { key: "move:" + newest.id, className: cx("hd-banner", "hd-banner-move", newest.direction === "down" ? "hd-banner-bad" : "hd-banner-ok"), role: "alert" },
+        h("b", null, "Move alert. "),
+        props.moves.map(function (a) {
+          const late = g(a, "basis", "receipt_delay_ms");
+          return h("span", { key: a.id, className: "hd-banner-move-item", title: (a.text || "") + " (the move when it fired; the Alerts card shows the current move)" },
+            a.market + " " + a.direction + " " + (isNum(a.move_pct) ? pct(Math.abs(a.move_pct), 2) : "?") + " in " + (a.window === "1h" ? "1 h" : "5 min") +
+            " (threshold " + (isNum(a.threshold_pct) ? a.threshold_pct + "%" : "?") + ") " + hms(a.at_ms) + " UTC" +
+            (isNum(late) && late > 5000 ? " (received " + num(late / 1000, 0) + " s late)" : ""),
+            h(AskButton, { small: true, label: "ask", open: true, question: askEventQuestion(a, props.resp) }));
+        }),
+        props.soundLocked ? h("span", { className: "hd-dim" }, "sound locked: click the page to enable") : null,
+        h("button", { type: "button", className: "hd-btn hd-btn-xs hd-btn-quiet hd-banner-dismiss", onClick: props.onDismissMoves }, "dismiss")));
+    }
     if (props.hidden) {
       out.push(h("div", { key: "hidden", className: "hd-banner hd-banner-info" }, "Polling paused while this tab is hidden."));
     }
@@ -605,6 +630,58 @@
         })));
   }
 
+  // The built-in alert sound, synthesized when it plays (no audio file is bundled): a throwback two-note uh-oh chime,
+  // 660 Hz then 520 Hz, 120 ms each, 40 ms apart, two sine oscillators through one gain with an 8 ms attack and a
+  // 60 ms release at a peak of 0.12 (about 280 ms in all). A no-op without an audio context; the caller resumes a
+  // suspended context first (AppInner's playSound).
+  function playChime(ctx) {
+    if (!ctx) return;
+    try {
+      const t0 = ctx.currentTime;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0, t0);
+      gain.connect(ctx.destination);
+      [[660, t0], [520, t0 + 0.16]].forEach(function (tone) {
+        const osc = ctx.createOscillator();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(tone[0], tone[1]);
+        osc.connect(gain);
+        gain.gain.setValueAtTime(0, tone[1]);
+        gain.gain.linearRampToValueAtTime(0.12, tone[1] + 0.008);
+        gain.gain.setValueAtTime(0.12, tone[1] + 0.06);
+        gain.gain.linearRampToValueAtTime(0, tone[1] + 0.12);
+        osc.start(tone[1]);
+        osc.stop(tone[1] + 0.12);
+      });
+    } catch (e) { /* the audio context refused; nothing plays */ }
+  }
+
+  // The header's Sound control: off (the default), the built-in chime, or the file named in alert_sound_file. The
+  // choice is this browser's (keptSound); the hint says when the page has yet to be clicked, since browsers let a
+  // page play sound only after a user gesture; the CUSTOM button's title says the clip's state and when the chime
+  // plays instead.
+  function SoundControl(props) {
+    const SOUND_TITLE = "Sound for new move alerts: off, the built-in throwback two-note uh-oh chime, or the file named in alert_sound_file. " +
+      "Browsers let a page play sound only after you click on it, so picking a sound here also plays a short preview. " +
+      "A tab in the background does not poll, so it sounds and flashes only while it is on screen (a visible but unfocused window counts); " +
+      "alerts raised meanwhile appear in the banner when it comes back, without a sound. Only an alert the snapshot itself says is under a minute old sounds, once.";
+    const mode = props.mode;
+    const locked = mode !== "off" && !props.unlocked;
+    const customTitle = !props.customOk ? "no custom sound: " + (props.customReason || "no reason given") + "; the chime plays instead"
+      : (props.clipState === "loading" ? "custom sound: loading"
+        : (props.clipState === "ready" ? "custom sound: ready; if the browser refuses to play it, the chime plays instead"
+          : (props.clipState === "failed" ? "custom sound failed to load; the chime plays instead"
+            : "custom sound: not loaded yet (loads on your first click)")));
+    return h("div", { className: "hd-toggle hd-sound", role: "group", "aria-label": "Alert sound", title: SOUND_TITLE },
+      [["off", "SOUND OFF"], ["chime", "CHIME"], ["custom", "CUSTOM"]].map(function (x) {
+        const on = mode === x[0];
+        const title = on && locked ? "click the page to enable" : (x[0] === "custom" ? customTitle : undefined);
+        return h("button", { key: x[0], type: "button", className: cx("hd-btn hd-btn-xs", on && "hd-btn-on"), "aria-pressed": on ? "true" : "false",
+          disabled: x[0] === "custom" && !props.customOk, title: title, onClick: function () { props.onPick(x[0]); } }, x[1]);
+      }),
+      locked ? h("span", { className: "hd-dim hd-small hd-sound-hint" }, "click the page to enable") : null);
+  }
+
   function Header(props) {
     const r = props.resp;
     const m = g(r, "market");
@@ -637,6 +714,8 @@
         h("div", { className: "hd-head-right" },
           h(CollectorBox, { collector: collector, busy: props.busy, action: props.action, onControl: props.onControl,
             mode: r ? r.mode : null, modeTitle: prov.source }),
+          props.onSound ? h(SoundControl, { mode: props.soundMode, customOk: props.customOk, customReason: props.customReason,
+            clipState: props.clipState, unlocked: props.soundUnlocked, onPick: props.onSound }) : null,
           r && shown ? h(AskButton, { question: askQuestion("market", shown, r.snapshot_id) }) : null)),
       m ? null : h("div", { className: "hd-pad hd-dim" }, "waiting for the first snapshot"));
   }
@@ -3692,7 +3771,8 @@
     regime_change: ["REGIME", "regime", "regime change: the market's regime over its 90 s window moved to another class"],
     regime_ended_by_gap: ["GAP", "gap", "the regime ended at a coverage gap; no regime or burst spans a gap"],
     burst: ["BURST", "burst", "burst: aggressive notional above the market's burst rule within 60 s"],
-    liquidation_burst: ["LIQUIDATION", "liq", "liquidation alert: liquidations in the window at or above the alert's count or notional"]
+    liquidation_burst: ["LIQUIDATION", "liq", "liquidation alert: liquidations in the window at or above the alert's count or notional"],
+    move: ["MOVE", "move", "move alert: the price moved at least the market's threshold within 5 min or 1 h, from the first to the last counted trade of the window, as it stood when the alert fired"]
   };
 
   function EventType(props) {
@@ -3759,6 +3839,14 @@
           traders.length ? h("ol", null, traders.map(function (a) { return h("li", { key: a }, h(Addr, { address: a })); })) : null,
           e.counting ? h("div", { className: "hd-dim hd-small" }, "counting: " + e.counting) : null));
     }
+    // A move alert (schema alerts/move): the snapshot's text, the chip in the direction's colour, the counted trades behind
+    // it. Never e.from or e.to here: those names belong to regime events (a move alert has from_time and to_time).
+    if (e.type === "move") {
+      return h("li", { className: "hd-ev hd-ev-move", title: e.text }, t, mk,
+        h(EventType, { type: e.type, className: e.direction === "down" ? "hd-bg-ask" : "hd-bg-bid" }),
+        h("span", { className: "hd-ev-body" }, e.text || e.type),
+        h("span", { className: "hd-ev-held hd-dim" }, g(e, "basis", "samples") !== undefined ? intf(e.basis.samples) + " trades" : ""));
+    }
     return h("li", { className: "hd-ev" }, t, mk, h(EventType, { type: e.type }),
       h("span", { className: "hd-ev-body" }, e.text || e.type), h("span", { className: "hd-ev-held" }));
   }
@@ -3800,6 +3888,44 @@
       }));
   }
 
+  function MoveRuleLine(props) {
+    // The move rule per market on one line: the ONLY reader of deck[n].move values in the tab (the Python side withholds
+    // them under the trades reason at build and at serve; here the trades status is checked first, before any value is
+    // read, so a lapse on screen withholds them too). When deck[n].move is absent (an older plugin build) nothing is
+    // rendered. The alert reports the move when it fired; this line is the current move.
+    const names = props.names;
+    const deck = props.deck;
+    const have = names.filter(function (n) { return !!(deck[n] && deck[n].move && deck[n].move.windows); });
+    if (!have.length) return null;
+    const WIN = [["5m", "5 min"], ["1h", "1 h"]];
+    return h("div", { className: "hd-dim hd-small hd-ev-rule hd-ev-rule-move" },
+      "Move rule (public trades, per market, 5 min and 1 h): ",
+      have.map(function (n, i) {
+        const mv = deck[n].move;
+        const tf = deck[n].trades_freshness;
+        const fresh = g(tf, "status") === "fresh";
+        const withheld = tf ? tf.field + " " + tf.status + ": " + tf.reason : "trades freshness not in snapshot";
+        const title = n + ": " + (mv.rule || "(rule not in snapshot)") + "\n" + WIN.map(function (x) {
+          const w = g(mv, "windows", x[0]) || {};
+          return x[1] + ": " + (w.complete === true ? "complete" : "incomplete") + ", " + (isNum(w.buckets_covered) ? intf(w.buckets_covered) : "?") +
+            " of " + (isNum(w.buckets_wanted) ? intf(w.buckets_wanted) : "?") + " buckets covered";
+        }).join("\n") + "\nthe alert reports the move when it fired; this line is the current move";
+        return h(Fragment, { key: n }, i ? " \u00b7 " : "",
+          h("span", { className: "hd-ev-rule-m", title: title }, h("b", null, n),
+            WIN.map(function (x) {
+              const w = g(mv, "windows", x[0]);
+              if (!w) return null;
+              let figure;
+              if (!fresh) figure = h(Unavailable, { reason: withheld, compact: true });
+              else if (w.enabled === false) figure = "off";
+              else figure = h(Fragment, null, h(V, { m: w.move_pct, fmt: function (v) { return (v > 0 ? "+" : "") + num(v, 2, 2) + "%"; }, compact: true }), " of " + w.threshold_pct + "%");
+              const cu = g(w, "cooldown_remaining_s", "up"), cd = g(w, "cooldown_remaining_s", "down");
+              return h(Fragment, { key: x[0] }, " " + x[1] + " ", figure,
+                (isNum(cu) && cu > 0 ? " (cooldown up " + dur(cu * 1000) + ")" : "") + (isNum(cd) && cd > 0 ? " (cooldown down " + dur(cd * 1000) + ")" : ""));
+            })));
+      }));
+  }
+
   function DeckPanel(props) {
     const r = props.resp;
     const deck = r.deck || {};
@@ -3817,7 +3943,7 @@
     return h(Panel, {
       id: "deck", className: "hd-p-deck", title: "Alerts",
       label: "Alerts",
-      why: h("p", null, "Each market's regime over a 90 s window, ported from hl_deck; regime changes and burst alerts below. In node mode, burst alerts come from node fills, ranked against Nov 3 to 7, and liquidation alerts are added. The agent can explain any card or event (hl_alerts): a card's ask button copies a ready question and opens the Chat page."),
+      why: h("p", null, "Each market's regime over a 90 s window, ported from hl_deck; regime changes, burst alerts and move alerts below. In node mode, burst alerts come from node fills, ranked against Nov 3 to 7, and liquidation alerts are added. The agent can explain any card or event (hl_alerts): a card's ask button copies a ready question and opens the Chat page."),
       badges: h(Prov, { mode: r.mode, source: g(deck, names[0], "provenance", "source"), what: "trades" }),
       open: open, onToggle: props.onToggle
     },
@@ -3825,11 +3951,12 @@
     h("div", { className: "hd-events" },
       // The head line says what an event is (review of Nov 11), then the counts and the caveats.
       open ? h("div", { className: "hd-events-head" }, "EVENTS", h("span", { className: "hd-dim" }, ": " +
-        (nodeBursts ? "regime changes, bursts (node fills above the market's burst rule) and liquidation alerts"
-          : "regime changes and bursts (public trades above the market's burst rule)") + " \u00b7 " +
+        (nodeBursts ? "regime changes, bursts (node fills above the market's burst rule), liquidation alerts and move alerts (price moves over the market's 5 min or 1 h threshold, as they stood when they fired)"
+          : "regime changes, bursts (public trades above the market's burst rule) and move alerts (price moves over the market's 5 min or 1 h threshold, as they stood when they fired)") + " \u00b7 " +
         (events.length > 40 ? listCount("newest", 40, "events", events.length, "in this snapshot") : intf(events.length) + " events, newest first") +
-        " \u00b7 up to 20 per market \u00b7 no regime or burst spans a gap \u00b7 UTC")) : null,
+        " \u00b7 up to 20 per market \u00b7 no regime, burst or move alert spans a gap \u00b7 UTC")) : null,
       open ? h(BurstRuleLine, { names: names, deck: deck }) : null,
+      open ? h(MoveRuleLine, { names: names, deck: deck }) : null,
       events.length ? h("ul", null, events.slice(0, open ? 40 : 1).map(function (e, i) {
         return h(EventRow, { key: e.type + ":" + e.market + ":" + e.at_ms + ":" + (e.side || "") + ":" + i, e: e, nodeSrc: nodeSrc });
       })) : h("div", { className: "hd-empty" }, "No events in the current coverage yet.")));
@@ -3860,10 +3987,10 @@
   }
 
   // Flow notes (Kevin, Nov 9: comments on the order flow where a trader reads the chart): the plugin's own
-  // plain-English texts for the market on screen (regime changes, burst alerts, liquidation bursts, large prints),
+  // plain-English texts for the market on screen (regime changes, burst alerts, liquidation bursts, move alerts, large prints),
   // newest first, one line each with its time and an ask button for the narrative. No model is involved and nothing
   // is computed here: every line is the snapshot's text or its numbers formatted.
-  const NOTE_TAG = { regime_change: "REGIME", regime_ended_by_gap: "GAP", burst: "BURST", liquidation_burst: "LIQUIDATIONS" };
+  const NOTE_TAG = { regime_change: "REGIME", regime_ended_by_gap: "GAP", burst: "BURST", liquidation_burst: "LIQUIDATIONS", move: "MOVE" };
   function FlowNotes(props) {
     const r = props.resp;
     const m = props.m;
@@ -3872,7 +3999,8 @@
     const notes = [];
     (d.events || []).forEach(function (e, i) {
       if (!e || !isNum(e.at_ms)) return;
-      const tone = e.type === "burst" ? (e.side === "selling" ? "bad" : "ok") : (e.type === "liquidation_burst" ? "bad" : (e.type === "regime_change" ? "info" : "warn"));
+      const tone = e.type === "move" ? (e.direction === "down" ? "bad" : "ok")
+        : (e.type === "burst" ? (e.side === "selling" ? "bad" : "ok") : (e.type === "liquidation_burst" ? "bad" : (e.type === "regime_change" ? "info" : "warn")));
       let text = e.text;
       if (!text && e.type === "regime_change") text = "regime " + e.from + " -> " + e.to + (isNum(e.held_s) ? " (held " + heldS(e.held_s) + ")" : "");
       if (!text && e.type === "regime_ended_by_gap") text = "regime " + e.from + " ended by a gap" + (e.reason ? " (" + e.reason + ")" : "");
@@ -5176,6 +5304,73 @@
   }
   // </pure:foldOpen>
 
+  // <pure:moveAlertPlayback> What the tab does with the snapshot's move alerts (schema alerts/move), decided here and
+  // nowhere else, on two clocks never mixed: whether an alert is news is judged on the collector's clock alone, the
+  // snapshot's built_at_ms against the alert's received_ms (a sound, a banner and a title prefix only for an alert
+  // never seen before and at most a minute old by that clock; up to 30 min old it enters the banner without a sound;
+  // older ones are remembered silently); the browser's clock only times the title flash. The first call seeds what
+  // is already in the snapshot, so a reload replays nothing; at most one sound per call; the mode honoured. JSON in, JSON out.
+  function moveAlertPlayback(prev, alerts, nowMs, opts) {
+    const NUM = function (v) { return typeof v === "number" && isFinite(v); };
+    const o = opts || {};
+    const soundMaxAgeMs = o.soundMaxAgeMs === undefined ? 60000 : o.soundMaxAgeMs;
+    const bannerMax = o.bannerMax === undefined ? 3 : o.bannerMax;
+    const bannerMaxAgeMs = o.bannerMaxAgeMs === undefined ? 1800000 : o.bannerMaxAgeMs;
+    const flashMs = o.flashMs === undefined ? 30000 : o.flashMs;
+    const seenMaxAgeMs = o.seenMaxAgeMs === undefined ? 7200000 : o.seenMaxAgeMs;
+    const mode = o.mode === "chime" || o.mode === "custom" ? o.mode : "off";
+    const asOf = NUM(o.asOfMs) ? o.asOfMs : nowMs;   // the fallback is for a malformed call only; the reducer always passes built_at_ms
+    const valid = (Array.isArray(alerts) ? alerts : []).filter(function (a) { return !!a && typeof a.id === "string" && NUM(a.raised_ms); });
+    // The alert's time on the collector's clock; venue time for an alert from an older build without received_ms.
+    const markOf = function (a) { return NUM(a.received_ms) ? a.received_ms : a.raised_ms; };
+    const ageOf = function (a) { return asOf - markOf(a); };
+    const byNewest = function (a, b) { return (markOf(b) - markOf(a)) || (b.raised_ms - a.raised_ms); };
+    const seen = {};
+    if (!prev || !prev.primed) {
+      valid.forEach(function (a) { seen[a.id] = markOf(a); });
+      return { state: { primed: true, seen: seen, recent: [], dismissed: {}, flash_until_ms: null }, fresh: [], sound: null, banner: [], flash_until_ms: null };
+    }
+    const prevSeen = prev.seen || {};
+    const unseen = valid.filter(function (a) { return !Object.prototype.hasOwnProperty.call(prevSeen, a.id); }).sort(byNewest);
+    const fresh = unseen.filter(function (a) { return ageOf(a) <= soundMaxAgeMs; });
+    const bannerNew = unseen.filter(function (a) { return ageOf(a) <= bannerMaxAgeMs; });
+    // seen: the earlier marks and every alert of this snapshot, pruned by age on the snapshot's clock only when the id
+    // is also absent from the snapshot; never by absence alone (a snapshot that omits a market must not make an alert
+    // sound twice).
+    const present = {};
+    valid.forEach(function (a) { present[a.id] = true; });
+    Object.keys(prevSeen).forEach(function (id) {
+      const mk = prevSeen[id];
+      if (present[id] || !NUM(mk) || mk >= asOf - seenMaxAgeMs) seen[id] = mk;
+    });
+    valid.forEach(function (a) { seen[a.id] = markOf(a); });
+    const sound = fresh.length === 0 ? null : (mode === "custom" ? (o.customOk ? "custom" : "chime") : (mode === "chime" ? "chime" : null));
+    // recent: the new banner entries before the kept ones, one per id, within the banner's age, at most 10.
+    const recent = [];
+    const have = {};
+    bannerNew.concat(Array.isArray(prev.recent) ? prev.recent : []).forEach(function (a) {
+      if (!a || typeof a.id !== "string" || !NUM(a.raised_ms) || have[a.id]) return;
+      have[a.id] = true;
+      if (ageOf(a) <= bannerMaxAgeMs && recent.length < 10) recent.push(a);
+    });
+    const dismissedPrev = prev.dismissed || {};
+    const dismissed = {};
+    recent.forEach(function (a) { if (dismissedPrev[a.id] === true) dismissed[a.id] = true; });
+    const banner = recent.filter(function (a) { return dismissed[a.id] !== true; }).slice(0, bannerMax);
+    const kept = NUM(prev.flash_until_ms) && prev.flash_until_ms > nowMs ? prev.flash_until_ms : null;
+    const flashUntil = fresh.length > 0 && !o.reducedMotion ? nowMs + flashMs : kept;
+    return { state: { primed: true, seen: seen, recent: recent, dismissed: dismissed, flash_until_ms: flashUntil },
+      fresh: fresh, sound: sound, banner: banner, flash_until_ms: flashUntil };
+  }
+  function moveAlertDismiss(state, ids) {
+    const s = state || { primed: false, seen: {}, recent: [], dismissed: {}, flash_until_ms: null };
+    const dismissed = Object.assign({}, s.dismissed || {});
+    (Array.isArray(ids) ? ids : []).forEach(function (id) { if (typeof id === "string") dismissed[id] = true; });
+    return { primed: s.primed === true, seen: Object.assign({}, s.seen || {}), recent: Array.isArray(s.recent) ? s.recent.slice() : [],
+      dismissed: dismissed, flash_until_ms: typeof s.flash_until_ms === "number" && isFinite(s.flash_until_ms) ? s.flash_until_ms : null };
+  }
+  // </pure:moveAlertPlayback>
+
   // A card's open/closed choice, kept in this browser's local storage under `key` (guarded: a blocked storage
   // leaves the default and the toggle still works for the page's life).
   function useFold(key, defaultOpen) {
@@ -5205,6 +5400,17 @@
   }
   function keepMarket(name) {
     try { if (name) window.sessionStorage.setItem(HD_MARKET_KEY, name); } catch (e) { /* storage blocked */ }
+  }
+
+  // The alert sound choice, kept in this browser's local storage: off (the default), the built-in throwback two-note
+  // uh-oh chime, or the file named in alert_sound_file. Guarded like the fold states.
+  const HD_SOUND_KEY = "hyperliquid-desk.sound";
+  const SOUND_MODES = ["off", "chime", "custom"];
+  function keptSound() {
+    try { const v = window.localStorage.getItem(HD_SOUND_KEY); return SOUND_MODES.indexOf(v) >= 0 ? v : "off"; } catch (e) { return "off"; }
+  }
+  function keepSound(mode) {
+    try { window.localStorage.setItem(HD_SOUND_KEY, mode); } catch (e) { /* storage blocked */ }
   }
 
   // One id per page load, kept in memory only. Never in session storage: a browser copies that to a duplicated tab
@@ -5265,6 +5471,19 @@
     const newest = useRef({});
     const shown = useRef(null);   // {data, requestedPerf}: the snapshot on screen and when the tab asked for it
     const [aged, setAged] = useState(null);   // why the snapshot on screen is no longer current (shown in place)
+    // Move alert playback (the sound, the banner, the title flash): the choice of sound, the banner's alerts, the
+    // clip's state, whether the page has had its click; the decision state (moveAlertPlayback) and the audio
+    // objects live in refs, so the gesture listener keyed on [] never reads a stale closure.
+    const [soundMode, setSoundMode] = useState(keptSound);
+    const [moves, setMoves] = useState([]);
+    const [clipState, setClipState] = useState("none");
+    const [unlocked, setUnlocked] = useState(false);
+    const [soundLocked, setSoundLocked] = useState(false);
+    const soundRef = useRef(keptSound());   // kept equal to soundMode
+    const playback = useRef(null);   // moveAlertPlayback's state
+    const audio = useRef({ ctx: null, clip: null, url: null, loading: false });
+    const flashUntil = useRef(0);
+    const bannerIds = useRef("");
 
     const poll = useCallback(function (force) {
       if (!alive.current || document.hidden) return;
@@ -5369,6 +5588,163 @@
       };
     }, [poll]);
 
+    // ---- Move alert playback: the browser side of moveAlertPlayback's decision. The audio context and the custom clip
+    // are created only inside a user gesture (ensureAudio, primeClip); the clip's bytes come once from the plugin's own
+    // alert-sound route through the SDK's authenticated fetch, in loadClip; a play falls back to the chime, in playSound.
+    // The guards live in the audio ref (ctx, clip, loading, url), so a click on the Sound control that runs pickSound
+    // and then bubbles to the document's unlock does everything once. These read refs and call stable setters only.
+    function ensureAudio() {
+      const a = audio.current;
+      if (!a.ctx) {
+        try { const AC = window.AudioContext || window.webkitAudioContext; if (AC) a.ctx = new AC(); } catch (e) { a.ctx = null; }
+      }
+      if (a.ctx) {
+        try { if (a.ctx.state !== "running") { const p = a.ctx.resume(); if (p && p.catch) p.catch(noop); } } catch (e) { /* no resume */ }
+        setUnlocked(true);
+        setSoundLocked(false);
+      }
+    }
+    // WebKit unlocks media elements one by one on a user gesture: this muted play records the click for the element; its src comes later.
+    function primeClip() {
+      const a = audio.current;
+      if (a.clip) return;
+      try {
+        const clip = new Audio();
+        clip.preload = "auto";
+        clip.muted = true;
+        const p = clip.play();
+        if (p && p.catch) p.catch(noop);
+        clip.pause();
+        clip.muted = false;
+        a.clip = clip;
+      } catch (e) { a.clip = null; }
+    }
+    function loadClip() {
+      const a = audio.current;
+      if (a.loading || a.url) return;
+      if (!SDK || typeof SDK.authedFetch !== "function") { setClipState("failed"); return; }
+      a.loading = true;
+      setClipState("loading");
+      SDK.authedFetch(API + "/alert-sound").then(function (res) {
+        if (res && typeof res.blob === "function") {
+          if (!res.ok) throw new Error(String(res.status));
+          return res.blob();
+        }
+        if (res instanceof Blob) return res;
+        throw new Error("not a binary response");
+      }).then(function (blob) {
+        a.loading = false;
+        if (!alive.current) return;
+        if (a.url) { try { URL.revokeObjectURL(a.url); } catch (e) { /* already gone */ } }
+        a.url = URL.createObjectURL(blob);
+        if (!a.clip) { try { a.clip = new Audio(); } catch (e) { a.clip = null; } }
+        if (a.clip) { a.clip.src = a.url; try { a.clip.load(); } catch (e) { /* no load */ } }
+        setClipState("ready");
+      }).catch(function () {
+        a.loading = false;
+        if (alive.current) setClipState("failed");
+      });
+    }
+    // True when a sound was started or scheduled; false when the page has had no gesture yet (no audio context).
+    function playSound(kind) {
+      const a = audio.current;
+      const ctx = a.ctx;
+      try { if (ctx && ctx.state !== "running") { const p = ctx.resume(); if (p && p.catch) p.catch(noop); } } catch (e) { /* no resume */ }
+      if (kind === "custom" && a.clip && a.url) {
+        try {
+          a.clip.currentTime = 0;
+          const p = a.clip.play();
+          if (p && p.catch) p.catch(function () { playChime(ctx); });
+          return true;
+        } catch (e) { /* fall through to the chime */ }
+      }
+      if (kind === "custom" && !a.url) loadClip();
+      if (!ctx) return false;
+      playChime(ctx);
+      return true;
+    }
+    function pickSound(mode) {
+      setSoundMode(mode);
+      soundRef.current = mode;
+      keepSound(mode);
+      if (mode !== "off") {
+        ensureAudio();
+        if (mode === "custom") { primeClip(); loadClip(); }
+        playSound(mode);   // the preview, inside the click
+      }
+    }
+    function dismissMoves() {
+      playback.current = moveAlertDismiss(playback.current, moves.map(function (a) { return a.id; }));
+      bannerIds.current = "";
+      setMoves([]);
+    }
+
+    // The news clock is the snapshot's own built_at_ms (the collector's clock), never the browser's: see moveAlertPlayback.
+    // Runs on every resp (the tick effect replaces it once a second): idempotent on the same alerts, and setMoves only
+    // when the banner's ids changed, so an unchanged banner re-renders nothing.
+    useEffect(function () {
+      if (!resp || !resp.deck) return;
+      const alerts = [];
+      (resp.markets || []).forEach(function (n) {
+        ((resp.deck[n] && resp.deck[n].events) || []).forEach(function (e) { if (e && e.type === "move") alerts.push(e); });
+      });
+      const customOk = !!(resp.alert_sound && resp.alert_sound.valid);
+      const reduced = (function () {
+        try { return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (e) { return false; }
+      })();
+      const r = moveAlertPlayback(playback.current, alerts, Date.now(), { mode: soundRef.current, customOk: customOk, asOfMs: resp.built_at_ms, reducedMotion: reduced });
+      playback.current = r.state;
+      if (r.sound) setSoundLocked(!playSound(r.sound));
+      const ids = r.banner.map(function (a) { return a.id; }).join("|");
+      if (ids !== bannerIds.current) { bannerIds.current = ids; setMoves(r.banner); }
+      flashUntil.current = r.flash_until_ms || 0;
+    }, [resp]);
+
+    // The title prefix "(!) " while a new alert flashes, reconciled once a second against whatever title the host has
+    // set (added when wanted and missing, stripped when the flash ends or this tab unmounts); no saved string.
+    useEffect(function () {
+      function fixTitle(want) {
+        try {
+          const t = document.title || "";
+          const has = t.indexOf("(!) ") === 0;
+          if (want && !has) document.title = "(!) " + t;
+          else if (!want && has) document.title = t.slice(4);
+        } catch (e) { /* no document */ }
+      }
+      const id = setInterval(function () { fixTitle(Date.now() < flashUntil.current); }, 1000);
+      return function () { clearInterval(id); fixTitle(false); };
+    }, []);
+
+    // Sound needs a user gesture first: the first click or key press anywhere on the page creates the audio context
+    // (and, for the custom sound, the clip) when a sound is chosen, so a page reloaded with a stored choice unlocks on
+    // its first click. On unmount (every Desk <-> Chat page switch remounts this component) the context is closed,
+    // the clip unloaded and its object URL revoked: browsers cap the live audio contexts per tab.
+    useEffect(function () {
+      function unlock() {
+        if (soundRef.current !== "off") {
+          ensureAudio();
+          if (soundRef.current === "custom") { primeClip(); loadClip(); }
+        }
+        document.removeEventListener("click", unlock);
+        document.removeEventListener("keydown", unlock);
+      }
+      document.addEventListener("click", unlock);
+      document.addEventListener("keydown", unlock);
+      return function () {
+        document.removeEventListener("click", unlock);
+        document.removeEventListener("keydown", unlock);
+        try {
+          if (audio.current.clip) { audio.current.clip.pause(); audio.current.clip.removeAttribute("src"); audio.current.clip.load(); }
+        } catch (e) { /* no element */ }
+        try { if (audio.current.ctx) audio.current.ctx.close().catch(noop); } catch (e) { /* already closed */ }
+        try { if (audio.current.url) URL.revokeObjectURL(audio.current.url); } catch (e) { /* already gone */ }
+        audio.current.ctx = null;
+        audio.current.clip = null;
+        audio.current.url = null;
+        audio.current.loading = false;
+      };
+    }, []);
+
     // The user's choice of market on this tab. With claim, the market already shown is chosen again: the next poll
     // says changed=1 and this tab takes the relay's one full market from another tab (the header's market button and
     // the node feed card's "Open ... in full here" button; a watch row's click only selects).
@@ -5463,10 +5839,13 @@
     const pollNote = pollErr && resp && aged ? "Last poll failed at " + localClock(pollErr.at) + " (local): " + pollErr.message +
       "; showing snapshot " + resp.snapshot_id + " (received " + localClock(lastOkAt) + " local)" : null;
     return h("div", { className: "hd-root" },
-      h(Banners, { resp: resp, noSnap: noSnap, gap: gap, pollErr: pollErr, lastOkAt: lastOkAt, hidden: hidden }),
+      h(Banners, { resp: resp, noSnap: noSnap, gap: gap, pollErr: pollErr, lastOkAt: lastOkAt, hidden: hidden,
+        moves: moves, onDismissMoves: dismissMoves, soundLocked: soundLocked }),
       h(Header, {
         resp: resp, noSnap: noSnap, gap: gap, selected: market, onMarket: chooseMarket, view: view, onView: chooseView,
-        busy: busy, action: action, onControl: control, aged: aged, pollNote: pollNote
+        busy: busy, action: action, onControl: control, aged: aged, pollNote: pollNote,
+        soundMode: soundMode, onSound: pickSound, customOk: !!(resp && resp.alert_sound && resp.alert_sound.valid),
+        customReason: (resp && resp.alert_sound && resp.alert_sound.reason) || "no snapshot yet", clipState: clipState, soundUnlocked: unlocked
       }),
       // ---- Desk: the public reading of the market
       m && view === "desk" ? h(Fragment, null,
@@ -5481,7 +5860,7 @@
           h(FlowNotes, { resp: resp, m: m, open: notesOpen, onToggle: toggleNotes })),
         h(WatchStrip, { resp: resp, onMarket: chooseMarket }),
         h(DeckHero, { resp: resp }),
-        h(SectionHead, { title: "Alerts", note: non ? "regime changes, bursts and liquidation alerts, newest first" : "regime changes and bursts, newest first; then the public tape" }),
+        h(SectionHead, { title: "Alerts", note: non ? "regime changes, bursts, liquidation and move alerts, newest first" : "regime changes, bursts and move alerts, newest first; then the public tape" }),
         h("div", { className: "hd-row hd-row-b" },
           h(DeckPanel, { resp: resp, open: alertsOpen, onToggle: toggleAlerts })),
         // The public tape only without a node feed (Kevin, Nov 10): the node tape supersedes it on the Node page.

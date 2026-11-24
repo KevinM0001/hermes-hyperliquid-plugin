@@ -347,6 +347,11 @@
 .hd-banner-bad { border-color: var(--hd-bad); }
 .hd-banner-warn { border-color: var(--hd-warn); }
 .hd-banner-info { border-color: var(--hd-info); }
+.hd-banner-ok { border-color: var(--hd-ok); }
+/* a move alert banner: its items on one wrapping line, the dismiss button at the right */
+.hd-banner-move { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.hd-banner-move-item { display: inline-flex; align-items: center; gap: 6px; }
+.hd-banner-dismiss { margin-left: auto; }
 
 /* one "node mode is off" banner, in place of per-panel notes */
 .hd-nodeoff { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 9px 14px; border-left: 3px solid var(--hd-violet); }
@@ -379,6 +384,9 @@
 .hd-market-on { color: var(--hd-text); }
 .hd-market-on::after { background: var(--hd-grad); }
 .hd-head-right { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 10px; margin-left: auto; padding-bottom: 8px; }
+/* the Sound control: a toggle 24 px tall like the others (nothing changes the header's height); the locked hint beside its buttons */
+.hd-sound .hd-btn-xs { letter-spacing: .04em; }
+.hd-sound-hint { margin-left: 6px; margin-right: 4px; white-space: nowrap; align-self: center; }
 .hd-collector { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 10px; font-size: 11.5px; color: var(--hd-text-2); max-width: 100%; }
 .hd-collector-line { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
 .hd-collector-err { color: #FFB3B6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 360px; }
@@ -696,10 +704,12 @@
 }
 .hd-evtype-liq { background: var(--hd-bad); border-color: transparent; color: #230406; }
 .hd-evtype-burst { border-color: transparent; color: #000000; }
+.hd-evtype-move { border-color: transparent; color: #000000; }
 .hd-evtype.hd-bg-ask { background: var(--hd-ask); }
 .hd-evtype.hd-bg-bid { background: var(--hd-bid); }
 .hd-ev-rule { margin: -2px 0 6px; }
 .hd-ev-rule b { font-weight: 600; color: var(--hd-text-2); }
+.hd-ev-rule-move { margin: -2px 0 6px; }
 .hd-gaptag { font: 700 11px/1 var(--hd-mono); padding: 3px 6px; border-radius: 3px; border: 1px dashed var(--hd-warn); color: var(--hd-warn); }
 @media (max-width: 1000px) {
   .hd-ev { grid-template-columns: 64px 84px 92px minmax(0, 1fr); }
