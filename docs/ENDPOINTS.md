@@ -60,3 +60,6 @@ None of the v1 features was dropped. `openOrders` is documented as well, but `fr
 
 Node mode (Handoff 1c) reads the engine's own live feed (l4-livefeed protocol v2), from a local Unix socket or a relay WebSocket URL that the user sets in `node_feed`. It isn't a Hyperliquid API endpoint, so it isn't listed above; the README's disclosures describe it.
 
+## Not a Hyperliquid endpoint: the alert sound route
+
+The move alert (schema `alerts.move`, `deck.<market>.move`, events of type `move`) is computed from the `trades` subscription already listed above, in public and node mode alike: it adds no venue call. Its dashboard route `GET /api/plugins/hyperliquid-desk/alert-sound` serves one local file, the one named in the `alert_sound_file` setting, read-only, opened once with symbolic links refused (`O_NOFOLLOW`) and checked on the open descriptor (a regular file, a supported extension, at most 2 MB), with no network involved; the client names no path. It isn't a Hyperliquid API endpoint, so it isn't listed above; the README's disclosures describe it.

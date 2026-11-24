@@ -83,3 +83,23 @@ config_schema:
     default: 1000000
     label: Liquidation burst (USD per 60 s)
     description: Node mode. Liquidated notional at or above this within 60 s raises a liquidation burst alert, per market.
+  move_alert_5m_pct:
+    type: dict
+    default: {"BTC": 2, "SOL": 2.5, "HYPE": 2, "xyz:SP500": 0.75, "xyz:XYZ100": 1, "default": 2}
+    label: Move alert, 5 minutes (% per market)
+    description: Public and node mode alike. A move of at least this percentage from the first to the last counted public trade within the last 5 minutes raises a move alert for that market, once per direction per cooldown; the alert reports the move when it fired. A market not listed uses the default entry. 0 turns the 5-minute rule off for that market. The defaults come from measured 5-minute candles of Nov 17 to 24, 2026 (schema alerts.move.evidence).
+  move_alert_1h_pct:
+    type: dict
+    default: {"BTC": 3.5, "SOL": 4, "HYPE": 4, "xyz:SP500": 1.75, "xyz:XYZ100": 2.5, "default": 3.5}
+    label: Move alert, 1 hour (% per market)
+    description: As move_alert_5m_pct, over the last hour. 0 turns the 1-hour rule off for that market.
+  move_alert_cooldown_s:
+    type: int
+    default: 1800
+    label: Move alert cooldown (s)
+    description: After a move alert fires for a market, window and direction, that rule stays quiet for this many seconds and while the move stays at or above its threshold, however far the move goes on. The other direction and the other window are not held back. 0 keeps only the latch (a new alert as soon as the move falls below the threshold and reaches it again).
+  alert_sound_file:
+    type: str
+    default: ""
+    label: Alert sound file
+    description: Optional. The absolute path of a sound file on the machine that runs Hermes (.wav, .mp3, .ogg, .oga, .m4a, .flac or .aac, at most 2 MB, not a symbolic link) that the dashboard tab can play on a new move alert instead of its built-in throwback two-note uh-oh chime. Empty means no custom sound. The plugin reads the file only when the tab asks for it, never writes it and never shows its path. The browser plays sound only after a click on the page.

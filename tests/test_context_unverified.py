@@ -213,7 +213,7 @@ def test_hl_context_through_chat_and_the_tab(surfaces, monkeypatch):
 
 def test_schema_1_3_0_states_the_rule():
     s = schema.load()
-    assert s["version"] == "1.3.0"
+    assert s["version"] == "1.4.0"
     assert any(c.startswith("1.3.0") and "context values served marked unverified" in c for c in s["changes"])
     ctx = s["freshness"]["fields"]["activeAssetCtx"]
     assert ctx["never_fresh"] is True and "received_age_s" in ctx["served"] and "null" in ctx["reason_when_exceeded"]

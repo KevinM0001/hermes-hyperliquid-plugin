@@ -11,9 +11,10 @@ from __future__ import annotations
 import json
 import math
 import secrets
+import time
 from collections import deque
 
-from . import PLUGIN_VERSION, book as bk, flow, schema, wallets, watch
+from . import PLUGIN_VERSION, alert_sound, book as bk, flow, move as move_mod, schema, wallets, watch
 from .clock import ClockBound
 from .config import DeskConfig
 from .deck import DeckEngine
@@ -39,7 +40,7 @@ SOURCES = {
 
 
 class MarketState:
-    def __init__(self, market: str, cfg: DeskConfig, meta: dict | None) -> None:
+    def __init__(self, market: str, cfg: DeskConfig, meta: dict | None, run_id: str = "0") -> None:
         self.market = market
         self.cfg = cfg
         self.meta = meta
@@ -74,6 +75,10 @@ class MarketState:
         self.store = TradeStore(market)
         self.deck = DeckEngine(market, cfg.burst_threshold(market), cfg.wallet_target_share_pct, cfg.wallet_cap)
         self.minutes = watch.MinuteBars()       # the watch block's minute bars (hl_desk.watch): counted trades, 4 hours
+        # The move alert rule (hl_desk.move): per-market thresholds in percent over 5 min and 1 h, one cooldown; run_id keeps
+        # its alert ids unique across collector runs.
+        self.move = move_mod.MoveDetector(market, {w: cfg.move_threshold_pct(market, w) for w, _ in move_mod.WINDOWS},
+                                          cfg.move_alert_cooldown_s, run_id)
         self.conn: int | None = None
 
     # --- connection lifecycle -------------------------------------------
@@ -149,6 +154,7 @@ class MarketState:
         was_open = self.store.segment_start_ms is not None
         seg_before = self.store.segment_start_ms
         wm_before = self.store.watermark_ms
+        late_before = self.store.counters["late"]
         new = self.store.on_message(data, fallback_start_ms=fast["time_ms"] if fast else None)
         self.minutes.add(new)
         if was_open and self.store.segment_start_ms != seg_before:
@@ -168,6 +174,8 @@ class MarketState:
             self.deck.advance(self.store, new_trades=new)
             if not getattr(self, "node_bursts", False):     # node mode: bursts come from node fills instead
                 self.deck.check_burst(self.store, new)
+            self.move.on_trades(self.store, new, self.deck.events, wall_ms,
+                                self.store.counters["late"] - late_before)   # public and node mode alike: price is public data
 
     def on_unattributed_trades(self, data: list, reason: str, mono_ns: int, wall_ms: int) -> None:
         """A trades message that may belong to this market but can't be attributed to it: coverage can't be
@@ -345,6 +353,7 @@ class MarketState:
         deck["card"]["activity_buckets"] = self._node_card_buckets(deck["card"], node_client, now)
         deck["events"] = self._node_events(deck["events"], node_client, node_view.get("live"), now)
         deck["bursts"] = self._burst_info(node_client)
+        deck["move"] = self.move.block(self.store, r_tr)     # the move rule's state (schema alerts.move), trades-gated
         # Kevin's swing-context page per market (hl_desk.watch), beside the card: its trade parts follow the trades
         # field, its price the fast book (else the last trade), its ranges the candle store (watch_views, set by the desk).
         deck["watch"] = watch.block(self.market, self.minutes, self.store, getattr(self, "watch_views", None),
@@ -634,11 +643,13 @@ class DeskState:
         self.collector: dict = {"state": "stopped"}
         self.frozen_last: dict = {}
         self.clock = ClockBound(cfg.clock_bound_s)
+        # The configured alert sound file, checked once here (never its path): the tab reads the flag from every snapshot.
+        self.alert_sound = alert_sound.check(cfg.alert_sound_file) | {"checked_at": iso_ms(int(time.time() * 1000))}
 
     def set_markets(self, checks: list[dict]) -> None:
         for c in checks:
             if c["supported"]:
-                self.markets[c["market"]] = MarketState(c["market"], self.cfg, c["meta"])
+                self.markets[c["market"]] = MarketState(c["market"], self.cfg, c["meta"], run_id=self.run_id)
             else:
                 self.unsupported.append(c)
 
@@ -674,6 +685,7 @@ class DeskState:
             "unsupported_markets": list(self.unsupported),
             "metadata": self.metadata,
             "node_status": self.node.status() if self.node is not None else {"live": None, "replay": None},
+            "alert_sound": dict(self.alert_sound),
         }
 
 

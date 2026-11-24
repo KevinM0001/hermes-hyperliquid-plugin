@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 from fastapi import APIRouter, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 router = APIRouter()
 
@@ -105,7 +105,7 @@ def _deck_summary(snap: dict) -> dict:
         out[name] = {"provenance": ms["provenance"], "trades_freshness": ms["freshness"]["trades"],
                      "book_fast_freshness": ms["freshness"].get("book_fast"),     # the watch row's price source
                      "card": ms["deck"]["card"], "events": ms["deck"]["events"], "bursts": ms["deck"].get("bursts"),
-                     "watch": ms["deck"].get("watch")}
+                     "watch": ms["deck"].get("watch"), "move": ms["deck"].get("move")}
     return out
 
 
@@ -160,6 +160,7 @@ async def get_snapshot(market: str | None = Query(default=None), snapshot_id: st
         "market": snap["markets"][chosen] if chosen else None,
         "deck": _deck_summary(snap),
         "node_status": snap.get("node_status"),
+        "alert_sound": snap.get("alert_sound"),
     }
 
 
@@ -253,6 +254,26 @@ async def get_candles(market: str, interval: str, limit: int = 500):
     if not res.get("ok") and "error" in res and "state" not in res:
         return JSONResponse(status_code=400, content=res)
     return res
+
+
+@router.get("/alert-sound")
+async def get_alert_sound():
+    """The sound file named in the alert_sound_file setting, for the tab's move alerts: served only when it is a regular
+    file (not a symbolic link) with a supported extension and at most 2 MB, opened once and checked on the open
+    descriptor on a worker thread (a FIFO never blocks it); otherwise 404 with the reason and never the path. The
+    client names nothing: the path is the setting's."""
+    rt_mod = await _engine_async("runtime")
+    if rt_mod is None:
+        return JSONResponse(status_code=404, content=_not_loaded(), headers={"Cache-Control": "no-store"})
+    try:
+        res = await asyncio.to_thread(rt_mod.get_runtime().alert_sound)
+    except Exception:
+        res = {"ok": False, "error": "the alert sound can't be served"}
+    if not res.get("ok"):
+        return JSONResponse(status_code=404, content={"ok": False, "error": res.get("error") or "no alert sound"},
+                            headers={"Cache-Control": "no-store"})
+    return Response(content=res["data"], media_type=res["media_type"],
+                    headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/tool/{name}")

@@ -9,6 +9,7 @@ formulas never change at runtime.
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, field
 
 from . import schema
@@ -48,6 +49,12 @@ class DeskConfig:
     node_burst_min_usd: dict[str, float] = field(default_factory=dict)
     liq_burst_count: int = 2
     liq_burst_usd: float = 1_000_000.0
+    # Move alerts (schema alerts.move), public and node mode alike: the threshold per market in percent of price_from over
+    # the 5 min and 1 h windows (a "default" entry is honoured; a market not listed uses the schema table; 0 = that rule off).
+    move_alert_5m_pct: dict[str, float] = field(default_factory=dict)
+    move_alert_1h_pct: dict[str, float] = field(default_factory=dict)
+    move_alert_cooldown_s: int = 1800      # seconds of source time between two move alerts of one market, window and direction
+    alert_sound_file: str = ""             # an absolute path the alert-sound route serves to the tab on request; "" = none
 
     def burst_threshold(self, market: str) -> float:
         if market in self.burst_min_usd:
@@ -60,6 +67,16 @@ class DeskConfig:
             return float(self.large_print_usd[market])
         return float(schema.by_market(
             schema.load()["metrics"]["flow.large_print"]["threshold"]["large_print_usd_by_market"], market))
+
+    def move_threshold_pct(self, market: str, window: str) -> float:
+        """The move alert threshold (percent) for one market and window ("5m" or "1h"): the setting's entry for the
+        market, else its "default" entry, else the schema table (alerts.move.threshold); 0 means the rule is off."""
+        d = self.move_alert_5m_pct if window == "5m" else self.move_alert_1h_pct
+        if market in d:
+            return float(d[market])
+        if "default" in d:
+            return float(d["default"])
+        return float(schema.by_market(schema.load()["alerts"]["move"]["threshold"][f"pct_by_market_{window}"], market))
 
     def trades_max_age_s(self, market: str) -> float:
         return float(schema.by_market(schema.freshness_field("trades")["max_age_s_by_market"], market))
@@ -132,6 +149,28 @@ def from_settings(get) -> DeskConfig:
     u = get("liq_burst_usd", None)
     if isinstance(u, (int, float)) and not isinstance(u, bool) and u > 0:
         cfg.liq_burst_usd = float(u)
+    for key in ("move_alert_5m_pct", "move_alert_1h_pct"):
+        d = get(key, None)
+        if isinstance(d, dict):
+            # A finite number (or numeric text) at or above 0 is that market's threshold (0 = the rule off for it); a
+            # missing market or anything else leaves the market on the dict's "default" entry or the schema table.
+            pct = {}
+            for k, x in d.items():
+                if isinstance(x, str):
+                    try:
+                        x = float(x)
+                    except ValueError:
+                        continue
+                if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x >= 0:
+                    pct[str(k)] = float(x)
+            setattr(cfg, key, pct)
+    c = get("move_alert_cooldown_s", None)
+    if isinstance(c, (int, float)) and not isinstance(c, bool) and math.isfinite(c) and c >= 0:
+        cfg.move_alert_cooldown_s = int(round(c))
+    v = get("alert_sound_file", None)
+    if isinstance(v, str):
+        v = v.strip()
+        cfg.alert_sound_file = os.path.expanduser(v) if v.startswith("~") else v
     return cfg
 
 

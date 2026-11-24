@@ -375,6 +375,20 @@ class Runtime:
             fixed = None
         return ClockBound(fixed).get()
 
+    def alert_sound(self) -> dict:
+        """The configured alert_sound_file for the dashboard's alert-sound route: {ok, data, media_type} or {ok: False, error}.
+        Reads the setting through the config factory and the file on the caller's thread; the error never names the path."""
+        from .alert_sound import R_UNREADABLE, read
+        try:
+            path = self._cfg_factory().alert_sound_file
+        except Exception:
+            path = ""
+        try:
+            data, media_type, err = read(path)
+        except Exception:
+            data, media_type, err = None, None, R_UNREADABLE
+        return {"ok": True, "data": data, "media_type": media_type} if data is not None else {"ok": False, "error": err}
+
     def fetch_wallet_current(self, user: str, dex: str) -> dict:
         """Blocking info calls (clearinghouseState, frontendOpenOrders): call from a worker thread."""
         from . import info_client

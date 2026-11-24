@@ -65,7 +65,11 @@ SCHEMAS = {
                         "price, move, net flow) and dominated_by (whether one tick, print or address carries more than half of the "
                         "net flow or volume, with the share), each label's validation status, plus the events list of regime "
                         "changes and burst alerts (aggressive buying or selling over a per-market threshold within 60 s) with the "
-                        "wallets behind each burst."),
+                        "wallets behind each burst, and move alerts (the price moved at least the market's threshold within 5 min "
+                        "or 1 h, from the first to the last counted trade of the window, with the window, the from and to prices "
+                        "and their times, when it was raised and received, and the data basis; the alert reports the move when it "
+                        "fired); each card's `move` block says the current 5 min and 1 h move against its threshold and the "
+                        "cooldown per side."),
         "parameters": {"type": "object", "properties": {"market": {"type": "string", "description": "Optional: one market only."},
                                                         "snapshot_id": _SNAP_PROP}},
     },
@@ -281,7 +285,7 @@ def hl_alerts(snap: dict, args: dict, rt=None) -> dict:
         if err:
             raise LookupError(err)
         cards[name] = {"provenance": ms["provenance"], "status": _status_line(ms, ["trades"]),
-                       "card": ms["deck"]["card"], "bursts": ms["deck"].get("bursts")}
+                       "card": ms["deck"]["card"], "bursts": ms["deck"].get("bursts"), "move": ms["deck"].get("move")}
         events.extend(ms["deck"]["events"])
     events.sort(key=lambda e: e["at_ms"], reverse=True)
     reg = schema.load()["regimes"]
@@ -293,6 +297,8 @@ def hl_alerts(snap: dict, args: dict, rt=None) -> dict:
                             "node_burst": {k: schema.load()["alerts"]["burst"]["node_mode"][k]
                                            for k in ("applies", "rule", "incomplete_windows", "rejected_records",
                                                      "threshold", "rank")},
+                            "move": {k: schema.load()["alerts"]["move"][k]
+                                     for k in ("formula", "reset_rule", "completeness_rule")},
                             "source": "schema/metrics.v1.json regimes and alerts (ported from hl_deck.py)"},
             "schema": snap["schema"], "disclaimer": DISCLAIMER}
 
