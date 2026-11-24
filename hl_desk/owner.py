@@ -22,38 +22,85 @@ import hashlib
 import json
 import os
 import socket
+import stat
 import tempfile
 from pathlib import Path
 
 SOCK_NAME = "owner.sock"
 MAX_LINE = 64 * 1024 * 1024
 CLIENT_TIMEOUT_S = 5.0
-MAX_SOCK_PATH = 100          # Unix socket paths are limited to about 104-108 bytes
+MAX_SOCK_PATH = 100          # in bytes: Unix socket paths are limited to 104 (macOS) or 108 (Linux) bytes with the NUL
 
 
-def _fallback_dir() -> Path:
-    return Path(tempfile.gettempdir()) / f"hl-desk-{os.getuid()}"
+def _fallback_dirs() -> list[Path]:
+    """Where a socket too long for the data directory may live instead, in order of preference: the user's runtime
+    directory ($XDG_RUNTIME_DIR, private and kept in memory), the system temp folder, then the process's temp folder
+    (TMPDIR may itself be long: Hermes points it under its own home)."""
+    uid = os.getuid()
+    dirs: list[Path] = []
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if os.path.isabs(runtime) and os.path.isdir(runtime):
+        dirs.append(Path(runtime) / "hl-desk")
+    if os.path.isdir("/tmp"):
+        dirs.append(Path("/tmp") / f"hl-desk-{uid}")
+    dirs.append(Path(tempfile.gettempdir()) / f"hl-desk-{uid}")
+    return dirs
+
+
+def _nbytes(p: Path) -> int:
+    """The length the kernel limits: the encoded path, in bytes, not characters."""
+    return len(os.fsencode(p))
+
+
+def _fits(p: Path) -> bool:
+    return _nbytes(p) <= MAX_SOCK_PATH
+
+
+def _private(st: os.stat_result) -> bool:
+    """A directory of the current user's that nobody else can enter."""
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not (st.st_mode & 0o077)
+
+
+def _usable_fallback_dir(d: Path) -> bool:
+    """A fallback directory every process of the profile may settle on without creating anything: not there yet (the
+    owner creates it) or private already. One that exists and isn't private, or a symlink in its place, is passed over
+    by all of them alike."""
+    try:
+        return _private(d.lstat())
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
 
 
 def sock_path(data_dir: Path) -> Path:
-    """owner.sock in the profile's data directory, or, when that path is too long for a Unix socket, a short
-    per-profile name in a private per-user directory under the system temp folder (the same for every process)."""
+    """owner.sock in the profile's data directory, or, when that path is too long for a Unix socket (measured in bytes,
+    as the kernel does), a short per-profile name in the first fallback directory (see _fallback_dirs) where it fits.
+    Computed, never created, from the data directory and the environment alone, so every process of the profile
+    arrives at the same path. Every process must see the same XDG_RUNTIME_DIR (set or unset); one started without it
+    looks in the next place and reports the collector as stopped. When nothing fits, the shortest candidate, which the
+    owner refuses with the reason."""
     p = Path(data_dir) / SOCK_NAME
-    if len(str(p)) <= MAX_SOCK_PATH:
+    if _fits(p):
         return p
     digest = hashlib.sha256(str(Path(data_dir).resolve()).encode("utf-8")).hexdigest()[:20]
-    return _fallback_dir() / f"{digest}.sock"
+    candidates = [d / f"{digest}.sock" for d in _fallback_dirs()]
+    for q in candidates:
+        if _fits(q) and _usable_fallback_dir(q.parent):
+            return q
+    return min(candidates, key=_nbytes)
 
 
 def _secure_fallback_dir(d: Path) -> str | None:
-    """Create the fallback directory 0700 and check it belongs to this user; an error message otherwise."""
+    """Create the fallback directory 0700 if it isn't there and check it is private; an error message otherwise."""
     try:
         d.mkdir(mode=0o700, exist_ok=True)
-        st = d.stat()
+        st = d.lstat()                  # the entry itself: a symlink to a private directory doesn't count
     except OSError as exc:
         return f"can't create the owner socket directory {d}: {exc}"
-    if st.st_uid != os.getuid() or (st.st_mode & 0o077):
-        return f"the owner socket directory {d} isn't private to this user"
+    if not _private(st):
+        return (f"the owner socket directory {d} isn't private to the user running Hermes; remove it, make it mode "
+                "0700, or set XDG_RUNTIME_DIR to a short private directory")
     return None
 
 
@@ -67,11 +114,13 @@ class OwnerServer:
         self.error: str | None = None
 
     async def start(self) -> None:
-        if len(str(self.path)) > MAX_SOCK_PATH:
-            self.error = (f"owner socket path is too long for a Unix socket ({len(str(self.path))} characters) even "
-                          "under the system temp folder; set TMPDIR to a shorter directory")
+        n = _nbytes(self.path)
+        if n > MAX_SOCK_PATH:
+            self.error = (f"owner socket path is too long for a Unix socket ({n} bytes at its shortest, the limit is "
+                          f"{MAX_SOCK_PATH}); use a shorter HERMES_HOME, or set XDG_RUNTIME_DIR to a short private "
+                          "directory")
             return
-        if self.path.parent == _fallback_dir():
+        if self.path.name != SOCK_NAME:                 # a fallback directory, not the profile's data directory
             self.error = _secure_fallback_dir(self.path.parent)
             if self.error:
                 return
@@ -82,6 +131,9 @@ class OwnerServer:
         old = os.umask(0o177)
         try:
             self.server = await asyncio.start_unix_server(self._handle, path=str(self.path), limit=MAX_LINE)
+        except OSError as exc:          # surfaced as owner_service_error; the collector itself goes on
+            self.error = f"can't listen on the owner socket: {exc}"
+            return
         finally:
             os.umask(old)
         os.chmod(self.path, 0o600)

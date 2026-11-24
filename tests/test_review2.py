@@ -187,7 +187,7 @@ def test_long_data_dir_gets_a_short_private_socket(tmp_path, monkeypatch):
     import tempfile
     short = Path(tempfile.mkdtemp(prefix="hd"))      # stands in for the system temp folder; removed below
     fallback = short / f"hl-desk-{os.getuid()}"
-    monkeypatch.setattr(owner, "_fallback_dir", lambda: fallback)
+    monkeypatch.setattr(owner, "_fallback_dirs", lambda: [fallback])
     long_dir = tmp_path / ("x" * 120)
     long_dir.mkdir()
     p = owner.sock_path(long_dir)
