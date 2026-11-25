@@ -361,14 +361,17 @@ def test_the_tab_drops_the_claim_on_the_served_hold_for_a_stale_family_and_the_d
     assert old["families"]["book"]["reason"] == delay_state(41_200, STALE_ST)[1], old["families"]["book"]["reason"]
     assert old["families"]["book"]["state"] == "STALE" and old["families"]["book"]["delay_ms"] == 41_200
     # a status without the field is held for 10 s
-    bare = {"market": {"node": {"live": {"families": {"book": STALE_ST}, "delay": DELAY_BLOCK}}}}
+    bare = {"market": {"node": {"live": {"families": {"book": _without_hold(STALE_ST)},
+                                         "delay": _without_hold(DELAY_BLOCK)}}}}
     kept = _age_shown(bare, 9.5)["market"]["node"]["live"]
     assert kept["families"]["book"]["catching_up"] is True and kept["delay"]["catching_up"] is True
     dropped = _age_shown(bare, 10.5)["market"]["node"]["live"]
     assert dropped["families"]["book"]["catching_up"] is False and dropped["delay"]["catching_up"] is False
     assert dropped["families"]["book"]["reason"] == delay_state(41_200, STALE_ST)[1]
-    behind = {"market": {"node": {"live": {"families": {"book": dict(STALE_ST, state="BEHIND", delay_ms=15_000)},
-                                           "delay": dict(DELAY_BLOCK, state="BEHIND", delay_ms=15_000)}}}}
+    behind = {"market": {"node": {"live": {"families": {"book": dict(_without_hold(STALE_ST), state="BEHIND",
+                                                                     delay_ms=15_000)},
+                                           "delay": dict(_without_hold(DELAY_BLOCK), state="BEHIND",
+                                                         delay_ms=15_000)}}}}
     assert _age_shown(behind, 9.5)["market"]["node"]["live"]["families"]["book"]["catching_up"] is True
     old = _age_shown(behind, 10.5)["market"]["node"]["live"]
     assert old["families"]["book"]["reason"] == delay_state(15_000, STALE_ST)[1], old["families"]["book"]["reason"]
