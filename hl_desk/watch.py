@@ -399,17 +399,25 @@ def withhold(w: dict, trades_reason: str | None = None, book_reason: str | None 
 # --- the block ----------------------------------------------------------------------------------------------------------
 
 def block(market: str, bars: MinuteBars, store, views: dict | None, mid=None, mid_time_ms=None, mid_reason=None,
-          trades_reason: str | None = None, book_reason: str | None = None) -> dict:
+          trades_reason: str | None = None, book_reason: str | None = None, price_status: str | None = None,
+          price_status_reason: str | None = None, trades_status: str | None = None,
+          trades_status_reason: str | None = None) -> dict:
     """deck.<market>.watch for one snapshot: the trades-built parts from the minute bars under the store's coverage,
-    the ranges from the candle views (candle_views), the price from the fast book's mid when it is fresh, else the last
-    counted trade; then withheld by the build-time reasons (withhold)."""
+    the ranges from the candle views (candle_views), the price from the fast book's mid when its values are shown, else
+    the last counted trade; then withheld by the build-time reasons (withhold). A price taken from a field that isn't
+    fresh (shown delayed or unverified, 1.5.0) carries that field's status and reason as price_status and
+    price_status_reason (price_status for the fast book, trades_status for the last trade); nothing when fresh."""
     out: dict = {"market": market}
     if mid is not None:
         out.update(price=mid, price_from="book_fast", price_time_ms=mid_time_ms,
                    price_label="the fast book's mid (l2Book fast, 5 levels)")
+        if price_status is not None and price_status != "fresh":
+            out.update(price_status=price_status, price_status_reason=price_status_reason)
     elif trades_reason is None and bars.last is not None:
         out.update(price=bars.last[2], price_from="last_trade", price_time_ms=bars.last[0],
                    price_label="the last counted public trade (the fast book's mid isn't available)")
+        if trades_status is not None and trades_status != "fresh":
+            out.update(price_status=trades_status, price_status_reason=trades_status_reason)
     else:
         out.update(price=None, price_from=None, price_time_ms=None,
                    price_reason=(f"no fast book mid ({book_reason or mid_reason or 'not received yet'}); "

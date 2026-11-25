@@ -12,6 +12,7 @@ window.
 
 from __future__ import annotations
 
+import time
 from collections import deque
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -22,13 +23,14 @@ from .taker_flow import INTERVAL_MS as TAKER_FLOW_INTERVAL_MS, TakerFlowState, b
 from .transport import source_label
 from .triggers import (CENSUS_EXCLUSIONS, EST_COUNTED_NEARER, EST_MISSING, EST_NOT_YET, MAP_PLAUSIBLE_RATIO, category, census,
                        estimates)
-from .proto import OWNER_POS_SUFFIX, dec, fmt, num
+from .proto import DOC_REVISION, OWNER_POS_SUFFIX, dec, fmt, num
 from ..util import iso_ms, median
 
-# The family states that withhold what is built on the family (Kevin, Nov 10): INVALID and UNKNOWN, besides having
-# no data at all. BEHIND and STALE label: their panels are served with the state, the reason and the delay. Until
+# The family states that withhold what is built on the family (the owner's rule, Nov 10): INVALID and UNKNOWN, besides
+# having no data at all. BEHIND and STALE label: their panels are served with the state, the reason and the delay. Until
 # Nov 10 the hl-node ran 73 s behind the chain for an hour and every node panel went dark; the stop clusters, resting
-# depth and taker flow are worth reading late, said late.
+# depth and taker flow are worth reading late, said late. UNKNOWN is reserved: no code path produces it since 1.1.0
+# (clock skew is a label and a correction of the delay, never a reason to withhold); a reader meeting one withholds.
 WITHHOLD = ("INVALID", "UNKNOWN")
 LATE = ("BEHIND", "STALE")
 
@@ -42,19 +44,21 @@ def as_of_note(label: str, st: dict | None) -> str | None:
     """The caveat of a block built on a family that is BEHIND or STALE, so it never reads as the present:
     "as of the node's book at 2026-11-10T15:35:12.345Z, 73.4 s behind"; None while the family is current (LIVE or
     REPLAY). The time is the family's last watermark's block time, the delay the family's delay_ms (at serving time,
-    advanced by the served age); a family whose delay isn't known says its state and reason instead."""
+    advanced by the served age); a family whose delay isn't known carries its reason alone, never an 'as of' without
+    a figure (the block's freshness names the state)."""
     if not isinstance(st, dict) or st.get("state") not in LATE:
         return None
     t, d = st.get("watermark_block_time_ms"), st.get("delay_ms")
-    when = f" at {iso_ms(t)}" if isinstance(t, int) and not isinstance(t, bool) else ""
     has_d = isinstance(d, (int, float)) and not isinstance(d, bool)
-    if st.get("catching_up") and has_d:
-        # A feed replaying what it buffered (a fresh connection, a reconnect) is loading, not lagging (Kevin, Nov 11):
+    if not has_d:
+        return st.get("reason")
+    when = f" at {iso_ms(t)}" if isinstance(t, int) and not isinstance(t, bool) else ""
+    if st.get("catching_up"):
+        # A feed replaying what it buffered (a fresh connection, a reconnect) is loading, not lagging (the owner, Nov 11):
         # the time is still named, the verb is "catching up" and the figure is the delay, which is falling.
         return f"catching up: the node's {label}{when}, {d / 1000:.1f} s behind and falling"
-    behind = f", {d / 1000:.1f} s behind" if has_d else f", {st['state']}: {st.get('reason')}"
     gone = "; the feed is disconnected" if str(st.get("reason") or "").startswith("disconnected:") else ""
-    return f"as of the node's {label}{when}{behind}{gone}"
+    return f"as of the node's {label}{when}, {d / 1000:.1f} s behind{gone}"
 
 
 def late_fields(label: str, st: dict) -> dict:
@@ -329,21 +333,26 @@ def _liquidation_bursts(mf, ps: PanelState, opts: dict, block_time_ms=None) -> N
 
 def node_delay(client, market: str, now_mono_ns=None) -> dict:
     """The node feed's delay for the market on screen (the tab's counter): the latest watermark's age averaged over
-    the last 5 s, its current value, and the state it gives (LIVE, BEHIND as "delayed", STALE). A replay has no
-    delay: it runs on its own clock."""
+    the last 5 s plus the clock-skew correction (clock_skew_ms), its current value, and the state it gives (LIVE,
+    BEHIND as "delayed", STALE; never UNKNOWN). Before the first timed watermark it isn't available: measuring while
+    the market's first valid family is within the measuring window, else waiting for the first watermark (or, after a
+    gap, for the next one). A replay has no delay: it runs on its own clock."""
     from .client import delay_state
     if client.mode == "REPLAY":
         return {"available": False, "reason": "a replay runs on its own clock: no live delay"}
-    d = client.delay(market, now_mono_ns)
+    d = client.delay(market, now_mono_ns, corr_ms=client.skew.get("behind_ms") or 0)
     state, reason = delay_state(d.get("delay_ms"), d | {"delay_window_ms": d["window_ms"]})
-    if client.skew["bad"]:
-        # As for the families: this machine's clock is behind the producer's, so the delay can't be bounded.
-        state, reason = "UNKNOWN", (f"clock skew: this machine's clock is up to {-client.skew['worst_offset_ms']} ms "
-                                    "behind the producer's, so the delay can't be bounded")
     out = {"available": d.get("delay_ms") is not None, "state": state, "reason": reason or d.get("reason")} | d
+    if d.get("delay_ms") is None:
+        mf = client.markets.get(market)
+        now = time.monotonic_ns() if now_mono_ns is None else now_mono_ns
+        measuring = (mf is not None and mf.first_valid_mono_ns is not None
+                     and (now - mf.first_valid_mono_ns) / 1e6 <= client._measuring_max_ms())
+        if measuring:
+            out["measuring"] = True
+            out["reason"] = "measuring the delay: no timed watermark from this source yet"
     if "catching_up" in d:
-        # The claim rides only with a BEHIND or STALE state (as on the families): under clock skew the block reads
-        # UNKNOWN and carries no claim, so node_status never serves {state: UNKNOWN, catching_up: true}.
+        # The claim rides only with a BEHIND or STALE state (as on the families).
         out["catching_up"] = bool(d["catching_up"]) and state in ("BEHIND", "STALE")
     return out
 
@@ -351,7 +360,7 @@ def node_delay(client, market: str, now_mono_ns=None) -> dict:
 def provenance(client, market: str) -> dict:
     return {"source": source_label(client.source), "mode": client.mode, "epoch": client.epoch, "session": client.session,
             "replay_session": client.replay_session if client.mode == "REPLAY" else None,
-            "stream": client.stream_label(), "market": market, "protocol": "l4-livefeed v2 (document revision 2.2)"}
+            "stream": client.stream_label(), "market": market, "protocol": f"l4-livefeed v2 (document revision {DOC_REVISION})"}
 
 
 EXECS_ONLY_PREFIX = "executions only:"
@@ -496,7 +505,7 @@ def book_validity(mf, fam_status: dict) -> tuple[bool, str | None]:
         c = mf.crossed
         return False, (f"book crossed since seq {c['since_seq']} (best bid {fmt(c['best_bid'])} at or above best ask "
                        f"{fmt(c['best_ask'])}); invalid until a fresh snapshot clears it")
-    if not usable(st):                 # UNKNOWN (clock skew) withholds; BEHIND and STALE serve the book with their state
+    if not usable(st):                 # UNKNOWN (reserved) withholds; BEHIND and STALE serve the book with their state
         return False, f"book {st['state']}: {st.get('reason')}"
     return True, None
 

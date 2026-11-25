@@ -393,13 +393,14 @@ def test_snapshot_through_100_after_event_101_with_and_without_the_events_betwee
     _start(c, h)
     fed(c, plugin, [(rx, m) for rx, m in upto if m["seq"] != gap_before])
     assert c.markets[XY].book is None and plugin.read(XY, rx_x)["book"]["valid"] is False
-    assert c.offer_snapshot(XY, "book", S, rows) == "swapped" and c.markets[XY].book.snapshot_rows() == truth
-    v = plugin.read(XY, rx_x)                                  # STALE until a watermark covers it; served labelled
-    assert v["book"]["valid"] is True and v["families"]["book"]["state"] == "STALE"
-    assert "no freshness-advancing watermark" in v["families"]["book"]["reason"]
+    assert c.offer_snapshot(XY, "book", S, rows, mono_ns=rx_x * 10 ** 6) == "swapped" and c.markets[XY].book.snapshot_rows() == truth
+    v = plugin.read(XY, rx_x)                  # STALE, measuring its delay until a watermark covers it; served labelled
+    st = v["families"]["book"]
+    assert v["book"]["valid"] is True and st["state"] == "STALE" and st["measuring"] is True and "delay_ms" not in st
+    assert st["reason"].startswith("measuring the delay: no timed watermark since this family became valid")
     lad = plugin.last["node_book"]["ladder"]
     assert _levels(lad) == truth_ladder and lad["freshness"] == "STALE"
-    assert lad["as_of_note"] == "as of the node's book, STALE: " + v["families"]["book"]["reason"]
+    assert lad["as_of_note"] == st["reason"]                   # the reason alone: never an "as of" without a figure
     wm = next(m["seq"] for _, m in ms if m["seq"] > X and m["kind"] == "watermark")
     fed(c, plugin, [(rx, m) for rx, m in ms if X < m["seq"] <= wm])
     feed(ref, [(rx, m) for rx, m in ms if X < m["seq"] <= wm])
@@ -522,7 +523,9 @@ def test_ladder_stops_are_unavailable_while_the_triggers_are(surfaces):
             assert ns.get("available") is not False and ns["freshness"] == tst and isinstance(ns["rows"], list)
             if tst == "STALE":
                 seen_stale = True
-                assert ns["as_of_note"] == "as of the node's waiting stops, STALE: " + v["families"]["triggers"]["reason"]
+                tfam = v["families"]["triggers"]              # no watermark has covered the swapped-in triggers yet
+                assert "delay_ms" not in tfam and (tfam.get("measuring") is True or isinstance(tfam.get("no_watermark_ms"), int))
+                assert ns["as_of_note"] == tfam["reason"]     # the reason alone: never an "as of" without a figure
             else:
                 usable_again = True
                 assert ns["as_of_note"] is None
@@ -667,9 +670,10 @@ def test_quiet_market_stays_live_on_watermarks(surfaces):
 
 
 def test_a_retired_sessions_line_never_changes_freshness(surfaces):
-    """Review 4, B3. A new producer session whose lines arrive on a clock 2.5 s behind reads UNKNOWN (clock skew).
-    A delayed watermark of the retired session (an older publication time) is ignored and must not touch the
-    current session's clock relationship: the families stay UNKNOWN, through chat and tab."""
+    """Review 4, B3. A new producer session whose lines arrive on a clock 2.5 s behind reads LIVE with the clock skew
+    as a label and a correction of the delay (clock_skew_ms), never UNKNOWN (1.1.0). A delayed watermark of the
+    retired session (an older publication time) is ignored and must not touch the current session's clock
+    relationship: the families and the skew stay as they were, through chat and tab."""
     h, ms = _xyz_market(XY)
     plugin = surfaces([XY])
     c = plugin.attach(client(cfg={"stale_after_ms": 10 ** 9, "delayed_after_ms": 10 ** 9}))
@@ -683,23 +687,27 @@ def test_a_retired_sessions_line_never_changes_freshness(surfaces):
     for rx, m in ms:
         c.on_line(dict(m, **new, pub_ms=rx + 2_500), rx, rx * 10 ** 6)   # received 2.5 s "before" publication
         v = plugin.read(XY, rx)
-    assert v["families"]["book"]["state"] == "UNKNOWN" and "clock skew" in v["families"]["book"]["reason"]
+    skew_ms = c.skew["behind_ms"]
+    assert c.skew["suspected"] is True and skew_ms == -c.skew["worst_offset_ms"] == 2_500
+    assert v["families"]["book"]["state"] == "LIVE" and v["families"]["book"]["clock_skew_ms"] == skew_ms
     before = plugin.last["node_status"]["markets"][XY]["families"]
+    skew_before = dict(c.skew)
     late = next(m for _, m in ms if m["kind"] == "watermark")              # the old session's, published long ago
     assert (late["epoch"], late["session"]) == (old_epoch, old_session)
     ignored = c.counters["retired_ignored"]
     c.on_line(late, rx, rx * 10 ** 6)
     v = plugin.read(XY, rx)
     assert c.counters["retired_ignored"] == ignored + 1 and c.epoch == old_epoch + 1
-    assert plugin.last["node_status"]["markets"][XY]["families"] == before
-    assert all(f["state"] == "UNKNOWN" for f in v["families"].values())
+    assert plugin.last["node_status"]["markets"][XY]["families"] == before and c.skew == skew_before
+    assert all(f["state"] == "LIVE" and f["clock_skew_ms"] == skew_ms for f in v["families"].values())
 
 
 def test_a_duplicate_or_delayed_line_never_clears_clock_skew(surfaces):
-    """Review 5, B1. Lines received on a clock 2.5 s behind the producer's: every family is UNKNOWN. A verbatim
-    duplicate of an earlier watermark (ignored as a duplicate), and then an accepted heartbeat that was simply
-    delayed (an old publication time), must not make the ages look bounded: still UNKNOWN through chat and tab.
-    Only once no skewed line has been seen for the whole window does the clock relationship recover."""
+    """Review 5, B1. Lines received on a clock 2.5 s behind the producer's: every family is LIVE with the skew as a
+    label and a correction (clock_skew_ms, counted into the delay) and the ladder served (1.1.0). A verbatim duplicate
+    of an earlier watermark (ignored as a duplicate), and then an accepted heartbeat that was simply delayed (an old
+    publication time), must not clear the skew: still labelled through chat and tab. Only once no skewed line has
+    been seen for the whole window does the clock relationship recover and the label go."""
     h, ms = _xyz_market(XY)
     plugin = surfaces([XY])
     c = plugin.attach(client(cfg={"stale_after_ms": 10 ** 9, "delayed_after_ms": 10 ** 9}))
@@ -708,7 +716,10 @@ def test_a_duplicate_or_delayed_line_never_clears_clock_skew(surfaces):
         c.on_line(dict(m, pub_ms=rx + 2_500), rx, rx * 10 ** 6)     # received 2.5 s "before" publication
     rx = ms[-1][0]
     v = plugin.read(XY, rx)
-    assert all(f["state"] == "UNKNOWN" for f in v["families"].values())
+    skew_ms = c.skew["behind_ms"]
+    assert c.skew["suspected"] is True and c.skew["bad"] is True and skew_ms == 2_500
+    assert all(f["state"] == "LIVE" and f["clock_skew_ms"] == skew_ms for f in v["families"].values())
+    assert plugin.last["node_book"]["ladder"].get("available") is not False and plugin.last["node_book"]["ladder"]["bids"]
     before = plugin.last["node_status"]["markets"][XY]["families"]
     dup = next(m for _, m in ms if m["kind"] == "watermark")              # verbatim: its old publication time
     dups = c.markets[XY].counters["duplicates"]
@@ -719,10 +730,12 @@ def test_a_duplicate_or_delayed_line_never_clears_clock_skew(surfaces):
     t = rx + 500                                                           # a heartbeat delayed by 60 s: accepted
     c.on_line({"v": 2, "control": "heartbeat", "epoch": c.epoch, "session": c.session, "pub_ms": t - 60_000}, t, t * 10 ** 6)
     v = plugin.read(XY, t)
-    assert all(f["state"] == "UNKNOWN" for f in v["families"].values()) and "worst over the last" in v["families"]["book"]["reason"]
+    assert c.skew["suspected"] is True and all(f["clock_skew_ms"] == skew_ms for f in v["families"].values())
+    assert plugin.last["node_book"]["ladder"]["bids"]
     t2 = t + 10_001                                                        # a whole window of well-clocked lines
     c.on_line({"v": 2, "control": "heartbeat", "epoch": c.epoch, "session": c.session, "pub_ms": t2 - 30}, t2, t2 * 10 ** 6)
-    assert c.family_status(XY, "book", t2, t2 * 10 ** 6)["state"] != "UNKNOWN"
+    st = c.family_status(XY, "book", t2, t2 * 10 ** 6)
+    assert c.skew["suspected"] is False and st["state"] == "LIVE" and st["clock_skew_ms"] is None
 
 
 def test_an_inconsistent_watermark_never_advances_freshness(surfaces):
@@ -743,9 +756,11 @@ def test_an_inconsistent_watermark_never_advances_freshness(surfaces):
             v = plugin.read(XY, rx)
             assert all(f["state"] != "LIVE" for f in v["families"].values()), (bad, v["families"])
         st = plugin.last["node_status"]["markets"][XY]["families"]["book"]
-        assert st["state"] == "STALE" and "no freshness-advancing watermark" in st["reason"] and "delay_ms" not in st
+        assert st["state"] == "STALE" and "delay_ms" not in st             # no timed watermark has covered it yet
+        assert (st.get("measuring") is True and st["reason"].startswith("measuring the delay")) or \
+            (isinstance(st.get("no_watermark_ms"), int) and st["reason"].startswith("no timed watermark for"))
         lad = plugin.last["node_book"]["ladder"]
-        assert lad["freshness"] == "STALE" and lad["as_of_note"] == "as of the node's book, STALE: " + st["reason"]
+        assert lad["freshness"] == "STALE" and lad["as_of_note"] == st["reason"]     # the reason alone, no "as of"
         assert c.markets[XY].counters["watermarks_inconsistent"] == 1 and c.markets[XY].flow.restart_pending
         assert plugin.last["node_book"]["tape"].get("available") is False          # no flow window opened either
         nxt = next(i for i, (_, m) in enumerate(ms) if i > first_wm and m["kind"] == "watermark")
@@ -776,7 +791,8 @@ def test_a_watermark_without_a_source_time_never_makes_a_family_live(surfaces):
     st = plugin.last["node_status"]["markets"][XY]["families"]["book"]
     lad = plugin.last["node_book"]["ladder"]
     assert st["state"] == "STALE" and lad.get("available") is not False and lad["bids"] and lad["freshness"] == "STALE"
-    assert lad["as_of_note"] == "as of the node's book, STALE: " + st["reason"] and "delay_ms" not in st
+    assert lad["as_of_note"] == st["reason"] and "delay_ms" not in st       # the reason alone, no "as of" without a figure
+    assert st.get("measuring") is True or isinstance(st.get("no_watermark_ms"), int)
     assert c.markets[XY].counters["watermarks_without_time"] == 1
     nxt = next(i for i, (_, m) in enumerate(ms) if i > first_wm and m["kind"] == "watermark")
     for rx, m in ms[first_wm + 1:nxt + 1]:
@@ -804,7 +820,9 @@ def test_a_watermark_without_a_source_time_never_makes_a_family_live(surfaces):
     assert stale and any(m["kind"] == "watermark" for _, m in later)
 
 
-def test_clock_skew_reads_unknown(surfaces):
+def test_clock_skew_reads_as_a_label_and_the_ladder_is_served(surfaces):
+    """This machine's clock 2.5 s behind the producer's: the families read LIVE with clock_skew_ms (the correction,
+    counted into their delay), the ladder is served, and node_status.live.skew says so (1.1.0; UNKNOWN is reserved)."""
     h, ms = _xyz_market(XY)
     plugin = surfaces([XY])
     c = plugin.attach(client(cfg={"stale_after_ms": 10 ** 9, "delayed_after_ms": 10 ** 9}))
@@ -814,8 +832,11 @@ def test_clock_skew_reads_unknown(surfaces):
         c.on_line(m, t, rx * 10 ** 6)
         v = plugin.read(XY, t, rx * 10 ** 6)
     st = v["families"]["book"]
-    assert st["state"] == "UNKNOWN" and "clock skew" in st["reason"]
-    assert plugin.last["node_book"]["ladder"]["available"] is False
+    assert st["state"] == "LIVE" and st["clock_skew_ms"] == -c.skew["worst_offset_ms"] == c.skew["behind_ms"] > 0
+    assert all(f["state"] != "UNKNOWN" for f in v["families"].values())
+    assert plugin.last["node_book"]["ladder"].get("available") is not False and plugin.last["node_book"]["ladder"]["bids"]
+    skew = plugin.last["snapshot"]["node_status"]["live"]["skew"]
+    assert skew["suspected"] is True and skew["behind_ms"] == st["clock_skew_ms"] and skew["note"].startswith("this machine's clock read at least")
 
 
 # The recorder's own lines (header, trailer) as Part A's recorder writes them. PROTOCOL.md section 11 lists their

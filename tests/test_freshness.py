@@ -155,7 +155,9 @@ def test_warming_up_before_the_first_message():
     assert snap["markets"]["BTC"]["deck"]["card"]["regime"]["value"] is None
 
 
-def test_clock_skew_withholds_freshness_instead_of_being_ignored():
+def test_a_clock_hour_ahead_reads_delayed_and_the_values_stay_shown():
+    """The local clock an hour ahead of the venue's: the fast book reads delayed and clock skew is suspected, and the
+    values stay shown under that label (1.1.0: an advancing feed labels, it doesn't withhold)."""
     for skew_ms, expected in ((0, "fresh"), (3_600_000, "delayed")):
         desk = make_desk()
         ms = desk.markets["BTC"]
@@ -165,6 +167,7 @@ def test_clock_skew_withholds_freshness_instead_of_being_ignored():
         snap = desk.build_snapshot(int(2.5 * NS), T0 + 2000 + 200 + skew_ms)
         m = snap["markets"]["BTC"]
         assert m["freshness"]["book_fast"]["status"] == expected
+        assert m["freshness"]["book_fast"]["values"] == "shown" and m["book"]["top"]["best_bid"]["value"] == 100.0
         assert m["clock"]["offset_ms"] == 200 + skew_ms
         assert m["clock"]["clock_skew_suspected"] is (skew_ms != 0)
 
@@ -187,10 +190,14 @@ def test_delayed_backlog_advancing_an_hour_behind_is_never_fresh():
         m = snap["markets"]["BTC"]
         assert m["freshness"]["book_fast"]["status"] == "delayed"
         assert m["freshness"]["trades"]["status"] == "delayed"
-        assert m["book"]["top"]["best_bid"]["value"] is None
-        assert m["flow"]["values"]["volume"]["value"] is None
-        assert m["deck"]["card"]["regime"]["value"] is None
-        assert m["wallets"]["1m"]["buyers"] is None
+        # 1.1.0: the values stay shown under the label; the fields are listed as labelled, not as unavailable
+        assert m["book"]["top"]["best_bid"]["value"] == 100.0
+        assert isinstance(m["flow"]["values"]["volume"]["value"], (int, float))
+        assert "trades delayed" not in str(m["deck"]["card"]["regime"].get("reason") or "")   # computed as for fresh trades
+        assert m["wallets"]["1m"]["buyers"] is not None and m["wallets"]["1m"]["buyers"]["total_usd"]["value"] is not None
+        assert {l["field"] for l in m["labelled"]} == {m["freshness"]["book_fast"]["field"], m["freshness"]["trades"]["field"]}
+        assert all(l["status"] == "delayed" for l in m["labelled"])
+        assert not [u for u in m["unavailable"] if u["field"] in {l["field"] for l in m["labelled"]}]
 
 
 @pytest.mark.parametrize("age_ms,expected", [(4950, "fresh"), (5000, "unverified"), (5051, "delayed")])
@@ -210,8 +217,10 @@ def test_unknown_clock_bound_means_unverified(monkeypatch):
     ms = desk.markets["BTC"]
     ms.on_connect(1)
     ms.on_book(book_msg("BTC", T0, FAST, FAST_ASK), 0, T0)
-    f = desk.build_snapshot(1, T0 + 200)["markets"]["BTC"]["freshness"]["book_fast"]
+    snap = desk.build_snapshot(1, T0 + 200)
+    f = snap["markets"]["BTC"]["freshness"]["book_fast"]
     assert f["status"] == "unverified" and "isn't synchronized" in f["reason"]
+    assert f["values"] == "shown" and snap["markets"]["BTC"]["book"]["top"]["best_bid"]["value"] == 100.0   # labelled, not withheld
 
 
 def test_source_time_ahead_of_local_time_breaks_the_clock_relationship():
@@ -219,14 +228,21 @@ def test_source_time_ahead_of_local_time_breaks_the_clock_relationship():
     ms = desk.markets["BTC"]
     ms.on_connect(1)
     ms.on_book(book_msg("BTC", T0 + 1100, FAST, FAST_ASK), 0, T0)
-    f = desk.build_snapshot(1, T0)["markets"]["BTC"]["freshness"]["book_fast"]
-    assert f["status"] == "unverified" and "ahead of local time" in f["reason"]
+    snap = desk.build_snapshot(1, T0)
+    f = snap["markets"]["BTC"]["freshness"]["book_fast"]
+    assert f["status"] == "unverified" and f["values"] == "shown"
+    assert f["reason"] == ("source time is 1.1 s ahead of local time, beyond the clock bound (0.050 s): this machine's "
+                           "clock is at least 1.1 s behind the venue's")
+    assert snap["markets"]["BTC"]["book"]["top"]["best_bid"]["value"] == 100.0           # labelled, not withheld (1.1.0)
 
 
-# --- the clock bound's basis (release 1.0.1): macOS assumes 250 ms and says so; nowhere else is a bound assumed --
+# --- the clock bound's basis (release 1.0.1): macOS assumes 250 ms and says so; from 1.1.0 WSL (500 ms) and any other
+# unsynchronized Linux clock (1000 ms) assume a labelled bound too (test_present_delayed has the WSL cases) --
 
 MACOS_BASIS = ("assumed 250 ms: macOS doesn't report its clock error bound to this plugin (it keeps time with "
                "Apple's time servers); set clock_error_bound_ms to override")
+UNSYNC_BASIS = ("assumed 1000 ms: the system clock isn't synchronized (adjtimex), so the kernel reports no error bound; "
+                "run a time daemon or set clock_error_bound_ms to override")
 
 
 def _forget_clock(clock):
@@ -254,13 +270,16 @@ def test_macos_assumes_a_250_ms_clock_bound_and_says_so(monkeypatch):
 
 
 @pytest.mark.parametrize("state,status,maxerror_us,expected", [
-    (5, 0x0040, 500_000, (None, "the system clock isn't synchronized (adjtimex), so its error bound is unknown")),   # TIME_ERROR
-    (0, 0x0040, 500_000, (None, "the system clock isn't synchronized (adjtimex), so its error bound is unknown")),   # STA_UNSYNC
+    (5, 0x0040, 500_000, (1.0, UNSYNC_BASIS)),   # TIME_ERROR: an assumed, labelled 1000 ms (not WSL)
+    (0, 0x0040, 500_000, (1.0, UNSYNC_BASIS)),   # STA_UNSYNC
     (0, 0, 123_456, (0.123456, "kernel maximum clock error (adjtimex maxerror, NTP-synchronized)")),
 ])
-def test_linux_reads_adjtimex_and_assumes_nothing_when_unsynchronized(monkeypatch, state, status, maxerror_us, expected):
+def test_linux_reads_adjtimex_and_assumes_a_labelled_bound_when_unsynchronized(monkeypatch, state, status, maxerror_us, expected):
     from hl_desk import clock
     monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(clock, "_is_wsl", lambda: False)
+    if expected[0] == 1.0:
+        assert expected[1].startswith("assumed") and expected[1] == clock.ASSUMED_UNSYNC_BASIS
 
     class Libc:
         def adjtimex(self, ref):        # ref is ctypes.byref(tx); the kernel fills the struct and returns the state
@@ -309,3 +328,6 @@ def test_the_basis_is_shown_in_the_tab_tooltip_and_named_in_the_docs():
     for rel in ("plugin.yaml", "README.md", "schema/metrics.v1.json", "docs/SNAPSHOT.md"):
         text = (root / rel).read_text()
         assert "macOS" in text and "250 ms" in text and "clock_error_bound_ms" in text, rel
+    for rel in ("plugin.yaml", "README.md", "schema/metrics.v1.json"):
+        text = (root / rel).read_text()
+        assert "500 ms" in text and "1000 ms" in text, rel      # the WSL and unsynchronized-Linux assumptions (1.1.0)

@@ -112,21 +112,22 @@ def test_the_live_recording_starts_by_catching_up_then_reads_behind():
 
 def test_the_delay_block_carries_the_claim_only_while_behind_or_stale():
     """The market's delay block (node_status markets[m].delay, the tab's counter) is built from client.delay, which
-    judges the flag on the averaged delay alone: under clock skew the block's state is UNKNOWN and the claim goes with
-    it, as on the families (review of Nov 11); a BEHIND block keeps it."""
+    judges the flag on the averaged delay alone, corrected for clock skew (1.1.0): under a skew the block reads BEHIND
+    with the claim and the correction (clock_skew_ms), never UNKNOWN; a block with no watermark has no flag at all."""
     ms = 1_000_000
     c = client(cfg=PROD)
     # a replay: the offset fell 16 s in 2 s of clock; the 5 s average is about 23.9 s, above the delayed limit
     c._market("X").wm_hist.extend([(0, 28_000), (1_000 * ms, 20_000), (2_000 * ms, 12_000)])
     behind = panels.node_delay(c, "X", 2_100 * ms)
     assert behind["available"] is True and behind["state"] == "BEHIND" and behind["catching_up"] is True, behind
-    assert 10_000 < behind["delay_ms"] < 30_000
-    c.skew = dict(c.skew, bad=True, worst_offset_ms=-2_500)
-    unknown = panels.node_delay(c, "X", 2_100 * ms)
-    assert unknown["state"] == "UNKNOWN" and unknown["catching_up"] is False, unknown
-    assert unknown["reason"].startswith("clock skew: ") and unknown["delay_ms"] == behind["delay_ms"]
+    assert 10_000 < behind["delay_ms"] < 30_000 and behind["clock_skew_ms"] is None
+    c.skew = dict(c.skew, suspected=True, bad=True, behind_ms=2_500, worst_offset_ms=-2_500)
+    skewed = panels.node_delay(c, "X", 2_100 * ms)
+    assert skewed["state"] == "BEHIND" and skewed["catching_up"] is True, skewed
+    assert skewed["delay_ms"] == behind["delay_ms"] + 2_500 and skewed["clock_skew_ms"] == 2_500
+    assert skewed["reason"].startswith("the node feed's delay is") and "UNKNOWN" not in str(skewed)
     # the same block without the skew reads BEHIND with the claim again; a block with no watermark has no flag at all
-    c.skew = dict(c.skew, bad=False, worst_offset_ms=0)
+    c.skew = dict(c.skew, suspected=False, bad=False, behind_ms=0, worst_offset_ms=0)
     assert panels.node_delay(c, "X", 2_100 * ms) == behind
     assert "catching_up" not in panels.node_delay(c, "Y", 2_100 * ms)
 

@@ -4,13 +4,19 @@ A source timestamp is recent only if local_now - source_time, widened by the
 local clock's error bound, is within the field's source-age limit. The bound
 comes from the operating system when it reports one (Linux adjtimex: the
 kernel's maximum error while NTP-synchronized), from the plugin setting
-clock_error_bound_ms, or, on macOS only, from an assumption (release 1.0.1):
-macOS doesn't report its clock error bound to this plugin and keeps time with
-Apple's time servers out of the box, so 250 ms is assumed and the basis string
-says so; the setting overrides it. With no known bound (an unsynchronized Linux
-clock, any other OS) the plugin assumes nothing: nothing source-timestamped can
-be fresh, it is unverified. Hyperliquid's own source timestamps are taken as
-accurate; that is an assumption, stated in the schema.
+clock_error_bound_ms, or from one of three assumptions, each stated in the
+basis string, which begins "assumed" and names the override:
+- macOS (release 1.0.1): 250 ms. macOS doesn't report its clock error bound to
+  this plugin and keeps time with Apple's time servers out of the box.
+- WSL (release 1.1.0): 500 ms. WSL keeps its clock from the Windows host (WSL2
+  through the hypervisor) and reports it as unsynchronized, so the kernel gives
+  no bound; after the host resumes from sleep it can lag by minutes, which the
+  source-time-ahead check then labels, with the remedy in the basis.
+- any other Linux whose clock is unsynchronized (release 1.1.0): 1000 ms, the
+  node path's skew tolerance; run a time daemon or set the bound.
+A failed read of the kernel state, and any other OS, still assume nothing: the
+values are shown labelled unverified. Hyperliquid's own source timestamps are
+taken as accurate; that is an assumption, stated in the schema.
 """
 
 from __future__ import annotations
@@ -27,7 +33,29 @@ STA_UNSYNC = 0x0040
 ASSUMED_DARWIN_BOUND_S = 0.25
 ASSUMED_DARWIN_BASIS = ("assumed 250 ms: macOS doesn't report its clock error bound to this plugin (it keeps time "
                         "with Apple's time servers); set clock_error_bound_ms to override")
+# An unsynchronized Linux clock (adjtimex STA_UNSYNC or TIME_ERROR) gets an assumed bound too (release 1.1.0): on WSL,
+# whose clock follows the Windows host and is never marked synchronized by the kernel, 500 ms; anywhere else 1000 ms.
+ASSUMED_WSL_BOUND_S = 0.5
+ASSUMED_WSL_BASIS = ("assumed 500 ms: WSL keeps its clock from the Windows host (WSL2 through the hypervisor) and reports "
+                     "it as unsynchronized, so the kernel gives no error bound; it can lag minutes after the host resumes "
+                     "from sleep (sudo hwclock -s re-syncs it); set clock_error_bound_ms to override")
+ASSUMED_UNSYNC_BOUND_S = 1.0
+ASSUMED_UNSYNC_BASIS = ("assumed 1000 ms: the system clock isn't synchronized (adjtimex), so the kernel reports no error "
+                        "bound; run a time daemon or set clock_error_bound_ms to override")
 _CACHE: dict = {"at": 0.0, "value": None, "basis": None}
+_WSL: dict = {"value": None}
+
+
+def _is_wsl() -> bool:
+    """Whether this Linux is WSL: "microsoft" in /proc/version (WSL1 and WSL2 both carry it, as Hermes's own test);
+    read once and cached; any failure reads as not WSL."""
+    if _WSL["value"] is None:
+        try:
+            with open("/proc/version", encoding="utf-8", errors="replace") as fh:
+                _WSL["value"] = "microsoft" in fh.read().lower()
+        except Exception:
+            _WSL["value"] = False
+    return _WSL["value"]
 
 
 class _Timeval(ctypes.Structure):
@@ -56,8 +84,9 @@ def _libc():
 
 
 def os_bound() -> tuple[float | None, str]:
-    """(bound in seconds or None, basis). Read-only query of the kernel clock state (modes=0) on Linux; on macOS
-    the assumed bound (ASSUMED_DARWIN_BASIS); on any other OS none."""
+    """(bound in seconds or None, basis). Read-only query of the kernel clock state (modes=0) on Linux, with the
+    assumed WSL or unsynchronized-Linux bound when the kernel reports none; on macOS the assumed bound
+    (ASSUMED_DARWIN_BASIS); on any other OS none."""
     if sys.platform == "darwin":
         return ASSUMED_DARWIN_BOUND_S, ASSUMED_DARWIN_BASIS
     if not sys.platform.startswith("linux"):
@@ -71,7 +100,8 @@ def os_bound() -> tuple[float | None, str]:
         tx.modes = 0
         state = libc.adjtimex(ctypes.byref(tx))
         if state < 0 or state == TIME_ERROR or tx.status & STA_UNSYNC:
-            value, basis = None, "the system clock isn't synchronized (adjtimex), so its error bound is unknown"
+            value, basis = ((ASSUMED_WSL_BOUND_S, ASSUMED_WSL_BASIS) if _is_wsl()
+                            else (ASSUMED_UNSYNC_BOUND_S, ASSUMED_UNSYNC_BASIS))
         else:
             value, basis = tx.maxerror / 1e6, "kernel maximum clock error (adjtimex maxerror, NTP-synchronized)"
     except Exception as exc:
@@ -82,7 +112,7 @@ def os_bound() -> tuple[float | None, str]:
 
 class ClockBound:
     """fixed_s: a configured bound (setting clock_error_bound_ms, or a test value); otherwise the OS bound, which on
-    macOS is the assumed one (os_bound)."""
+    macOS, WSL and an unsynchronized Linux is an assumed one (os_bound)."""
 
     def __init__(self, fixed_s: float | None = None) -> None:
         self.fixed_s = fixed_s

@@ -1,11 +1,13 @@
 """Public results aged to the moment they are served or shown (Codex h1 review 1, B1 and B2).
 
 A snapshot is built once a second, but it may be read up to 5 s later as the latest one (and the tab keeps showing
-it until the next one arrives). A public field that was fresh at build time stops being fresh once its last progress
-is older than its max age, or its source time older than its source max age (with the clock bound), counting the
-snapshot's age. So when a latest snapshot is served, each fresh status is re-judged at that age: a field that has
-lapsed reads stale (no progress) or delayed (old source time) with the reason, and every value the build gates on
-that field is withheld exactly as the build withholds it (null with the reason), in the same shape:
+it until the next one arrives). A public field whose values were shown at build time (fresh, or delayed or
+clock-unverified with the feed advancing, 1.5.0) may have lapsed by the time it is served: its last progress older
+than its max age, or (a field fresh at build) its source time older than its source max age with the clock bound,
+counting the snapshot's age. So when a latest snapshot is served, each shown status is re-judged at that age. A lapse
+to delayed relabels: the values stay, the field moves to market.labelled with its reason suffixed "by the time this
+was served". A lapse to stale withholds: a field shown delayed or unverified at build is withheld once its progress age
+passes its max age, exactly as the build withholds it (null with the reason), in the same shape:
 
 - book_fast: the top of book (best bid and ask, mid, spread) and its price lines, and the watch block's price (when it
   came from the fast book) with the positions and verdict built on it;
@@ -41,12 +43,18 @@ def _num(x) -> bool:
 
 
 def lapse(f: dict | None, age_s: float) -> tuple[str, str] | None:
-    """(status, reason) when a status fresh at build time is no longer fresh age_s later; None otherwise."""
-    if not isinstance(f, dict) or f.get("status") != "fresh":
+    """(status, reason) when a status whose values were shown at build time has lapsed age_s later; None otherwise.
+    Any shown field (values "shown"; on an older snapshot without the key, a fresh one) lapses to stale once its
+    progress age passes its max age; a field fresh at build lapses to delayed once its source age passes its source
+    max age with the clock bound. A field shown delayed or unverified at build is never re-judged on its source time:
+    its label already says so."""
+    if not isinstance(f, dict) or f.get("values", "shown" if f.get("status") == "fresh" else "withheld") != "shown":
         return None
     pa, mx = f.get("progress_age_s"), f.get("max_age_s")
     if _num(pa) and _num(mx) and pa + age_s > mx:
         return "stale", f"no progress for {pa + age_s:.1f} s (max {mx:g} s)"
+    if f.get("status") != "fresh":
+        return None
     sa, smx = f.get("source_age_s"), f.get("source_max_age_s")
     bound = f.get("clock_bound_s") if _num(f.get("clock_bound_s")) else 0
     if _num(sa) and _num(smx) and sa + age_s + bound > smx:
@@ -121,8 +129,9 @@ def withheld_card(card: dict, reason: str) -> dict:
 
 
 def _age_ladders(ladders: dict, fr: dict, why: dict) -> dict:
-    """book.ladders re-judged: a grouped ladder whose book has lapsed is withheld whole with the reason (never a stale
-    grouped ladder, exactly as the build withholds one); the others carry their book's status as of now."""
+    """book.ladders re-judged: a grouped ladder whose book has lapsed to stale is withheld whole with the reason (never
+    a stale grouped ladder, exactly as the build withholds one); the others, a book lapsed to delayed among them, keep
+    their rows and carry their book's status as of now."""
     out = dict(ladders)
     for key, label in BOOK_LABEL.items():
         entry = ladders.get(label)
@@ -144,12 +153,13 @@ def _aged_ages(f: dict, age_s: float) -> dict:
 
 
 def age_market(ms: dict, age_s: float, when: str) -> dict:
-    """A public market block re-judged age_s after it was built: every status shows its ages as of now, and a fresh
-    one that has lapsed reads stale or delayed with every value built on it withheld. Unchanged at age 0."""
+    """A public market block re-judged age_s after it was built: every status shows its ages as of now; a shown field
+    that has lapsed to delayed is relabelled (its values stay, it joins labelled); one that has lapsed to stale, and a
+    context past its max age, is withheld with every value built on it. Unchanged at age 0."""
     fr0 = ms.get("freshness") or {}
     if not _num(age_s) or age_s <= 0:
         return ms
-    lapses = {k: v for k in fr0 if (v := lapse(fr0[k], age_s))}
+    lapses = {k: v for k in fr0 if k != "ctx" and (v := lapse(fr0[k], age_s))}   # ctx has its own rule below
     ctx_lapse = context_lapse(fr0.get("ctx"), age_s)
     if ctx_lapse:
         lapses["ctx"] = ctx_lapse
@@ -170,14 +180,21 @@ def age_market(ms: dict, age_s: float, when: str) -> dict:
         if isinstance((ms.get("book") or {}).get("ladders"), dict):     # each grouped ladder's status as of now
             out["book"] = dict(ms["book"], ladders=_age_ladders(ms["book"]["ladders"], fr, {}))
         return out
+    relabels = {k: v for k, v in lapses.items() if v[0] == "delayed"}       # the values stay, labelled (1.5.0)
+    withholds = {k: v for k, v in lapses.items() if v[0] != "delayed"}      # stale, and the context past its max age
     for k, (status, reason) in lapses.items():
-        f = dict(_aged_ages(fr0[k], age_s), status=status, reason=f"{reason}, {when}")
+        f = dict(_aged_ages(fr0[k], age_s), status=status, reason=f"{reason}, {when}",
+                 values="shown" if k in relabels else "withheld")
         fr[k] = f
-        why[k] = f"{f['field']} {status}: {f['reason']}"
+        if k in withholds:
+            why[k] = f"{f['field']} {status}: {f['reason']}"
     out["freshness"] = fr
     lapsed = {fr[k]["field"] for k in lapses}          # ctx was already listed (never fresh): replaced, not repeated
+    withheld = {fr[k]["field"] for k in withholds}
     out["unavailable"] = [u for u in (ms.get("unavailable") or []) if not (isinstance(u, dict) and u.get("field") in lapsed)] + [
-        {"field": fr[k]["field"], "status": fr[k]["status"], "reason": fr[k]["reason"]} for k in lapses]
+        {"field": fr[k]["field"], "status": fr[k]["status"], "reason": fr[k]["reason"]} for k in withholds]
+    out["labelled"] = [l for l in (ms.get("labelled") or []) if not (isinstance(l, dict) and l.get("field") in withheld)] + [
+        {"field": fr[k]["field"], "status": fr[k]["status"], "reason": fr[k]["reason"]} for k in relabels]
     drop_lines: dict[str, str] = {}
     book = dict(ms.get("book") or {})
     if "book_fast" in why:
@@ -238,6 +255,14 @@ def age_market(ms: dict, age_s: float, when: str) -> dict:
         deck = dict(out.get("deck") or ms.get("deck") or {})
         deck["watch"] = withhold_watch(w, why.get("trades"), why.get("book_fast"))
         out["deck"] = deck
+    w = (out.get("deck") or ms.get("deck") or {}).get("watch")
+    if isinstance(w, dict) and relabels and w.get("price") is not None:
+        # the watch's price keeps its number under a relabelled field, and says which status it now carries
+        src = "book_fast" if w.get("price_from") == "book_fast" else "trades" if w.get("price_from") == "last_trade" else None
+        if src in relabels:
+            deck = dict(out.get("deck") or ms.get("deck") or {})
+            deck["watch"] = dict(w, price_status=fr[src]["status"], price_status_reason=fr[src]["reason"])
+            out["deck"] = deck
     return out
 
 

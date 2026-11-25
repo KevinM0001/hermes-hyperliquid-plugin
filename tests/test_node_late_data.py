@@ -1,13 +1,13 @@
-"""Late node data is served with its state, not withheld (Kevin, Nov 10).
+"""Late node data is served with its state, not withheld (the owner's rule, Nov 10).
 
-The hl-node ran 73 s behind the chain for an hour on Nov 10 and every node panel went dark. Kevin's decision:
+The hl-node ran 73 s behind the chain for an hour on Nov 10 and every node panel went dark. The owner's decision:
 present the information even if delayed, label it delayed and show the time increasing, caveat that node
 information may be delayed, keep it subtle. The rule, on the recorded xyz window: a family BEHIND and then STALE
 still serves the ladder, walls, thinning, the stop map, the tape, the Flow Deck's node buckets (the flow map) and
 the wallet split, each with the family's state and delay_ms and an "as of" note that states the delay; a latest
 snapshot that has lapsed by the time it is served is served the same way, its delay advanced; INVALID (a sequence
-gap) and UNKNOWN (clock skew) still withhold, as does no data. The expected states are counted here from the
-recorded receipt times, independently of the client.
+gap) still withholds, as does no data; clock skew labels (1.1.0: a correction counted into the delay, clock_skew_ms,
+never UNKNOWN). The expected states are counted here from the recorded receipt times, independently of the client.
 """
 
 from __future__ import annotations
@@ -27,10 +27,10 @@ BLOCKS = (("ladder", "book", "book"), ("walls", "book", "book"), ("thinning", "b
 WORDS = ("freshness", "as_of_note")
 
 
-def _steady(plugin, skew_ms=0, drop_seq=None):
+def _steady(plugin, skew_ms=0, drop_seq=None, cfg=LIMITS):
     """The recorded SP500 lines received 400 ms after their blocks (published at 300 ms): a steady feed. skew_ms
     puts this machine's clock behind the producer's; drop_seq loses one line (a sequence gap)."""
-    c = plugin.attach(client(cfg=LIMITS))
+    c = plugin.attach(client(cfg=cfg))
     h, msgs = read_recording(XYZ)
     ms = by_market(msgs, SP)
     start = ms[0][1]["block_time_ms"]
@@ -176,35 +176,50 @@ def test_a_family_behind_then_stale_serves_its_panels_with_the_state_and_delay(s
     assert states == sorted(states, key=("LIVE", "BEHIND", "STALE").index)            # each state in order
 
 
-def test_invalid_and_unknown_still_withhold(surfaces):
+def test_invalid_withholds_and_skew_labels(surfaces):
     """The same feed with one line lost after the last snapshot (a sequence gap: the book and the triggers INVALID
-    with nothing to recover from) and the same feed received on a clock 2.5 s behind the producer's (every family
-    UNKNOWN): the panels built on those families are withheld with the state and the reason, as are the Flow
-    Deck's node buckets and the wallet split when the node fills are UNKNOWN."""
+    with nothing to recover from): the panels built on those families are withheld with the state and the reason.
+    The same feed received on a clock 2.5 s behind the producer's (the client's default limits, 10 s and 30 s):
+    every family LIVE with the skew as a label and a correction (clock_skew_ms, counted into the delay), the five
+    blocks served with freshness LIVE and no "as of" note, the Flow Deck's node buckets and the wallet split available
+    with the flow family's clock_skew_ms (1.1.0; UNKNOWN is reserved and appears nowhere)."""
     ms = by_market(read_recording(XYZ)[1], SP)
     last_snapshot = max(m["seq"] for _, m in ms if m["kind"].endswith("_snapshot"))
     gap = next(m["seq"] for _, m in ms if m["kind"] == "book_delta" and m["seq"] > last_snapshot)
-    for case, kw, want, families in (("gap", {"drop_seq": gap}, "INVALID", ("book", "triggers")),
-                                     ("skew", {"skew_ms": 2_500}, "UNKNOWN", ("book", "triggers", "flow"))):
-        plugin = surfaces([SP])
-        plugin.desk.collector = {"state": "connected", "note": "offline recorded feed"}
-        c, _, now = _steady(plugin, **kw)
-        if case == "gap":
-            assert c.markets[SP].counters["gaps"] == 1 and c.markets[SP].book is None
-        v = plugin.read(SP, now)
-        fam = v["families"]
-        assert all(fam[f]["state"] == want for f in families), fam
-        assert v["book"]["valid"] is False and want in v["book"]["reason"]
-        got = _blocks(plugin)
-        for key, f, _ in BLOCKS:
-            if f not in families:
-                continue
-            assert got[key]["available"] is False and want in got[key]["reason"], (case, key, got[key])
-            assert fam[f]["reason"] in got[key]["reason"], (case, key)
-            assert "freshness" not in got[key] and "as_of_note" not in got[key]
-        if "flow" in families:
-            m = panels.deck_buckets(c, SP, now - 60_000, now, now, now * 10 ** 6)
-            s = panels.wallet_buckets(c, SP, ["0x" + "a" * 40], now - 60_000, now, now, now * 10 ** 6)
-            for res in (m, s):
-                assert res["available"] is False and f"node fills {want}" in res["reason"], (case, res)
-                assert res["freshness"]["state"] == want and "new_long" not in res and "wallets" not in res
+    plugin = surfaces([SP])
+    plugin.desk.collector = {"state": "connected", "note": "offline recorded feed"}
+    c, _, now = _steady(plugin, drop_seq=gap)
+    assert c.markets[SP].counters["gaps"] == 1 and c.markets[SP].book is None
+    v = plugin.read(SP, now)
+    fam = v["families"]
+    assert all(fam[f]["state"] == "INVALID" for f in ("book", "triggers")), fam
+    assert v["book"]["valid"] is False and "INVALID" in v["book"]["reason"]
+    got = _blocks(plugin)
+    for key, f, _ in BLOCKS:
+        if f not in ("book", "triggers"):
+            continue
+        assert got[key]["available"] is False and "INVALID" in got[key]["reason"], (key, got[key])
+        assert fam[f]["reason"] in got[key]["reason"], key
+        assert "freshness" not in got[key] and "as_of_note" not in got[key]
+    # the skew: a label and a correction, never a withholding state
+    plugin = surfaces([SP])
+    plugin.desk.collector = {"state": "connected", "note": "offline recorded feed"}
+    c, _, now = _steady(plugin, skew_ms=2_500, cfg={"delayed_after_ms": 10_000, "stale_after_ms": 30_000})
+    v = plugin.read(SP, now)
+    fam = v["families"]
+    skew_ms = c.skew["behind_ms"]                      # the lines' offset is 100 ms minus the 2.5 s: 2.4 s behind
+    assert c.skew["suspected"] is True and skew_ms == -c.skew["worst_offset_ms"] == 2_400
+    assert all(fam[f]["state"] == "LIVE" and fam[f]["clock_skew_ms"] == skew_ms for f in ("book", "triggers", "flow")), fam
+    assert "UNKNOWN" not in json.dumps(jsonable(fam))
+    assert v["book"]["valid"] is True and v["delay"]["state"] == "LIVE" and v["delay"]["clock_skew_ms"] == skew_ms
+    raw = c.delay(SP, now * 10 ** 6)                   # the raw figure reads negative on a clock behind the producer's
+    assert v["delay"]["delay_ms"] == fam["book"]["delay_ms"] == raw["delay_ms"] + skew_ms
+    assert raw["delay_ms"] < 0 < fam["book"]["delay_ms"] < 1_000         # the correction restores the true delay
+    got = _blocks(plugin)
+    for key, f, _ in BLOCKS:
+        assert got[key].get("available") is not False and got[key]["freshness"] == "LIVE" and got[key]["as_of_note"] is None, (key, got[key])
+    cov = c.markets[SP].flow.coverage()
+    m = panels.deck_buckets(c, SP, cov["since_ms"], cov["through_ms"], now, now * 10 ** 6)
+    s = panels.wallet_buckets(c, SP, ["0x" + "a" * 40], cov["since_ms"], cov["through_ms"], now, now * 10 ** 6)
+    for res in (m, s):
+        assert res["available"] is True and res["freshness"]["state"] == "LIVE" and res["freshness"]["clock_skew_ms"] == skew_ms, res

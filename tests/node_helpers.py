@@ -89,9 +89,9 @@ def mutate(msg: dict, **changes) -> dict:
     return out
 
 
-# Changed by Kevin, Nov 10: a late family labels, it doesn't withhold. The invariants pin that a family BEHIND or
+# The owner's rule of Nov 10: a late family labels, it doesn't withhold. The invariants pin that a family BEHIND or
 # STALE still serves the ladder, walls, thinning, stops and tape, each carrying the family's state and an "as of"
-# note, and that only INVALID and UNKNOWN (and no data) withhold.
+# note, and that only INVALID (and no data) withhold; UNKNOWN is reserved since 1.1.0 and would withhold.
 WITHHOLD = ("INVALID", "UNKNOWN")
 
 
@@ -103,7 +103,8 @@ def _late_prefix_ok(note, label: str) -> bool:
 
 def check_late(block: dict, st: dict, label: str) -> None:
     """A served block names its family's state; a late family's block says "as of the node's <label> at <block
-    time>, <delay> behind" (Kevin, Nov 10), and a current one carries no such note."""
+    time>, <delay> behind" (the owner's rule, Nov 10), a late family without a measured delay carries its reason alone
+    (never an "as of" without a figure, 1.1.0), and a current one carries no such note."""
     assert block.get("freshness") == st["state"], (label, block.get("freshness"), st)
     note = block.get("as_of_note")
     if st["state"] in ("BEHIND", "STALE"):
@@ -112,11 +113,11 @@ def check_late(block: dict, st: dict, label: str) -> None:
             assert note and note.startswith(f"catching up: the node's {label} at "), (label, note, st)
             assert note.endswith(" s behind and falling") and f"{st['delay_ms'] / 1000:.1f} s" in note, (note, st)
             return
-        assert note and note.startswith(f"as of the node's {label}"), (label, note, st)
         if isinstance(st.get("delay_ms"), (int, float)):
+            assert note and note.startswith(f"as of the node's {label}"), (label, note, st)
             assert f"{st['delay_ms'] / 1000:.1f} s behind" in note and " at " in note, (note, st)
         else:
-            assert st["state"] in note and (st.get("reason") or "") in note, (note, st)
+            assert note == st.get("reason"), (label, note, st)
     else:
         assert note is None, (label, note, st)
 
@@ -278,10 +279,13 @@ class Surfaces:
             if view["families"]["book"]["state"] in WITHHOLD:
                 for k in ("ladder", "walls", "thinning"):
                     assert nb[k].get("available") is False and nb[k].get("reason"), k
-            elif view["families"]["book"]["state"] in ("BEHIND", "STALE"):   # served late, labelled (Kevin, Nov 10)
+            elif view["families"]["book"]["state"] in ("BEHIND", "STALE"):   # served late, labelled (the owner, Nov 10)
                 for k in ("ladder", "walls", "thinning"):
                     assert nb[k].get("available") is not False and nb[k]["freshness"] == view["families"]["book"]["state"], k
-                    assert _late_prefix_ok(nb[k]["as_of_note"], "book"), k
+                    if isinstance(view["families"]["book"].get("delay_ms"), (int, float)):
+                        assert _late_prefix_ok(nb[k]["as_of_note"], "book"), k
+                    else:                       # no measured delay: the reason alone, never an "as of" without a figure
+                        assert nb[k]["as_of_note"] == view["families"]["book"]["reason"], k
         if slot == "live":
             alerts = json.loads(tools.run_tool("hl_alerts", {"market": market, "snapshot_id": sid}, self.rt))
             assert alerts["ok"] and strip(alerts) == strip(self._get("tool/hl_alerts", market=market, snapshot_id=sid))

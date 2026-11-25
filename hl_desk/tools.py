@@ -175,6 +175,8 @@ def _envelope(tool: str, snap: dict, ms: dict, keys: list[str], body: dict) -> d
            "provenance": ms["provenance"], "status": _status_line(ms, keys)}
     out.update(body)
     out["unavailable"] = [u for u in ms["unavailable"] if any(u["field"] == ms["freshness"][k]["field"] for k in keys)]
+    # fields shown under a delayed or unverified label (1.5.0): their values are in the body, the label is here
+    out["labelled"] = [l for l in (ms.get("labelled") or []) if any(l["field"] == ms["freshness"][k]["field"] for k in keys)]
     out["schema"] = snap["schema"]
     out["disclaimer"] = DISCLAIMER
     return out
@@ -264,6 +266,8 @@ def hl_status(snap: dict, args: dict, rt=None) -> dict:
             "provenance": ms["provenance"],
             "status": _status_line(ms, list(ms["freshness"])),
             "freshness": ms["freshness"],
+            "unavailable": ms.get("unavailable") or [],
+            "labelled": ms.get("labelled") or [],
             "coverage": {"trades": ms["provenance"]["coverage"]["trades"]},
             "clock": ms["clock"],
             "panels_needing_node_mode": ms["node"]["panels"],
@@ -580,8 +584,9 @@ SCHEMAS.update({
         "name": "node_status",
         "description": ("Node mode status: the node feed connection (local socket or relay), its producer session, and for "
                         "each market the state of every family (book, triggers, depth, bands, node fills): LIVE, STALE, "
-                        "BEHIND, UNKNOWN (clock skew), INVALID or REPLAY, with the source watermark, plus any replay's "
-                        "recording time, position, speed and status."),
+                        "BEHIND, INVALID or REPLAY (UNKNOWN is reserved), with the source watermark, the delay, a measuring "
+                        "flag before the first watermark, the clock-skew correction and the connection state while the feed "
+                        "is down, plus any replay's recording time, position, speed and status."),
         "parameters": {"type": "object", "properties": {"market": {"type": "string", "description": "Optional: one market only."},
                                                         "source": _NODE_SOURCE_PROP, "snapshot_id": _SNAP_PROP}},
     },
@@ -661,16 +666,24 @@ def node_status(snap: dict, args: dict, rt=None) -> dict:
                                       "replays what it buffered after a connection, so the node's time advances faster than the "
                                       "clock; the family is loading, not lagging, and its note reads 'catching up: ... behind and "
                                       "falling' instead of 'as of ... behind'; it sits only beside a BEHIND or STALE state, never "
-                                      "beside LIVE or UNKNOWN",
+                                      "beside LIVE (UNKNOWN is reserved)",
                        "BEHIND": "delayed: the node feed's 5 s average delay is above the delayed limit; the data is "
                                  "served with this label and its delay, as of its block time, never as current",
-                       "STALE": "the node feed's 5 s average delay is above the stale limit (heartbeats don't count); "
-                                "the data is served with this label and its delay, as of its block time, never as current",
-                       "UNKNOWN": "clock skew: ages can't be bounded; the data is withheld",
+                       "STALE": "the node feed's 5 s average delay is above the stale limit (heartbeats don't count), or no "
+                                "timed watermark has covered the family yet; the data is served with this label and its "
+                                "delay, as of its block time, never as current",
+                       "UNKNOWN": "reserved: no family reads UNKNOWN since 1.1.0 (clock skew is a label, clock_skew_ms, and a "
+                                  "correction of the delay); a reader meeting one withholds",
+                       "measuring": "a flag beside STALE before the first timed watermark since the family became valid: the "
+                                    "delay isn't measured yet; nothing is withheld",
+                       "clock_skew_ms": "the amount this machine's clock read behind the producer's stamps (worst over 10 s), "
+                                        "counted into delay_ms as a lower bound; null when none",
+                       "connection": "the feed connection's state, present on a family's status only while it isn't connected; "
+                                     "a BEHIND or STALE reason then begins 'disconnected:'",
                        "INVALID": "not recovered since a gap, new session or incomplete snapshot; the data is withheld",
                        "REPLAY": "a recording, never current"},
             "rule": ("a late family labels, it doesn't withhold: BEHIND and STALE data is served with "
-                     "its state, reason and delay_ms; INVALID, UNKNOWN and no data withhold"),
+                     "its state, reason and delay_ms; INVALID and no data withhold (UNKNOWN is reserved and would withhold)"),
             "owner_pos": ("the market's owner position stream (PROTOCOL.md 4.8, opt-in): the signed position of every "
                           "owner of a waiting whole-position TP/SL, feeding the stop map's size estimate beside the "
                           "stated figures; listed only when the handshake named the stream; INVALID with the reason when "

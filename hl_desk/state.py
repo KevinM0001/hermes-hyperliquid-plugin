@@ -223,8 +223,10 @@ class MarketState:
                              "book_levels_per_side": "at most 20 returned by Hyperliquid (fast book: 5)"}}
 
         def reason_for(key: str) -> str | None:
+            # None while the field's values are shown (fresh, or delayed / clock-unverified with the feed advancing: the
+            # status is their label, 1.5.0); the withholding reason otherwise.
             f = fr[key]
-            return None if f["status"] == "fresh" else f"{f['field']} {f['status']}: {f['reason']}"
+            return None if f.get("values") == "shown" else f"{f['field']} {f['status']}: {f['reason']}"
 
         # --- book
         fast, full = self.books.get("book_fast"), self.books.get("book_full")
@@ -358,17 +360,24 @@ class MarketState:
         # field, its price the fast book (else the last trade), its ranges the candle store (watch_views, set by the desk).
         deck["watch"] = watch.block(self.market, self.minutes, self.store, getattr(self, "watch_views", None),
                                     mid=top["mid"].get("value"), mid_time_ms=fast["time_ms"] if fast else None,
-                                    mid_reason=top["mid"].get("reason"), trades_reason=r_tr, book_reason=r_fast)
+                                    mid_reason=top["mid"].get("reason"), trades_reason=r_tr, book_reason=r_fast,
+                                    price_status=fr["book_fast"]["status"], price_status_reason=fr["book_fast"]["reason"],
+                                    trades_status=fr["trades"]["status"], trades_status_reason=fr["trades"]["reason"])
         wallet_panels = {}
         for n in WALLET_WINDOWS_MIN:
             wallet_panels[f"{n}m"] = self._wallet_panel(n, r_tr)
             self._node_wallet_splits(wallet_panels[f"{n}m"], node_client, now)
         chart = self._chart(top, ctx_block, ladder)
         chart["taker_flow"] = self._node_taker_flow(chart["candles"], node_client, now)
+        # unavailable: every field whose values are withheld, plus ctx whenever it isn't fresh (never: listed as 1.3.0
+        # lists it, its values shown marked unverified). labelled: fields shown under a delayed or unverified label
+        # (ctx excepted), the readers' list of what carries a label beside its numbers (1.5.0).
         unavailable = [{"field": v["field"], "status": v["status"], "reason": v["reason"]}
-                       for v in fr.values() if v["status"] != "fresh"]
+                       for v in fr.values() if v.get("values") != "shown" or v["field"] == fr["ctx"]["field"] and v["status"] != "fresh"]
+        labelled = [{"field": v["field"], "status": v["status"], "reason": v["reason"]}
+                    for k, v in fr.items() if k != "ctx" and v.get("values") == "shown" and v["status"] != "fresh"]
         return {"market": self.market, "meta": self.meta, "provenance": prov, "freshness": fr,
-                "unavailable": unavailable,
+                "unavailable": unavailable, "labelled": labelled,
                 "clock": self._clock(),
                 "book": {"top": top, "ladder": ladder, "ladders": ladders,
                          "depth": {"bands": bk.depth_bands(depth_books[0], depth_books[1:]), "observed": observed,
@@ -511,7 +520,8 @@ class MarketState:
         return {"offset_ms": med, "warn_abs_ms": warn, "clock_skew_suspected": abs(med) > warn,
                 "note": ("local wall clock minus source time at receipt. Progress ages use the monotonic clock; source recency "
                          "compares source time with the local wall clock under the clock bound, so a source time ahead "
-                         "of local time beyond that bound withholds freshness (see clock_relationship)")}
+                         "of local time beyond that bound labels the values unverified, it doesn't withhold them (see "
+                         "clock_relationship)")}
 
     def _wallet_panel(self, minutes: int, r_tr: str | None) -> dict:
         wm, seg = self.store.watermark_ms, self.store.segment_start_ms

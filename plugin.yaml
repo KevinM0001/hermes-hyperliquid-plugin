@@ -46,7 +46,7 @@ config_schema:
     type: float
     default: 0
     label: Clock error bound (ms)
-    description: The local clock's maximum error, used to judge whether source timestamps are recent. 0 means "ask the OS" (on Linux the kernel's bound while NTP-synchronized; on macOS, which doesn't report one, an assumed 250 ms, and the freshness basis says so). Set a value to override the assumption, or where no bound is known (an unsynchronized clock), since without one nothing source-timestamped can be fresh.
+    description: The local clock's maximum error, used to judge whether source timestamps are recent. 0 means "ask the OS" - on Linux the kernel's bound while NTP-synchronized; where the OS reports none the plugin assumes one and says so in every freshness basis (macOS 250 ms; WSL 500 ms, its clock follows the Windows host; any other unsynchronized Linux 1000 ms). Set a value to override the assumption.
   wallet_target_share_pct:
     type: float
     default: 50

@@ -1,5 +1,8 @@
 """The protocol v2 client state machine (PROTOCOL.md section 6 client rules, 8 freshness, 9 replay).
 
+Section 8 freshness: a late family labels, it doesn't withhold; clock skew is a label and a correction of the delay
+(release 1.1.0), never a reason to withhold; UNKNOWN is reserved and no longer produced.
+
 State is partitioned by (source, mode, epoch, session, replay_session, market) and, within a market, by
 family. One FeedClient serves one input stream: one source in one mode (LIVE from a socket or relay,
 or REPLAY from a recording). A new producer session, or a new replay session, replaces every market's
@@ -38,6 +41,12 @@ def delay_state(delay_ms, limits: dict) -> tuple[str, str | None]:
 
 CATCHUP_QUIET_MS = 2_000       # the catch-up claim ends once no timed watermark has arrived for 2 s
 CATCHUP_MARGIN_MS = 1_000      # block time must outrun the clock by more than the feed's receipt jitter
+# A family that just became valid is measuring its delay until its first timed watermark: for at least this long (or
+# four watermark intervals of the producer's hello) it reads STALE with measuring true, then STALE with no_watermark_ms.
+MEASURING_MIN_MS = 2_000
+# Every line of the window received at least this long after its publication stamp is noted as transit, buffering or
+# a clock ahead (the public clock_skew warn_abs_ms); the delay counts it, nothing is withheld.
+AHEAD_NOTE_MS = 2_000
 
 
 def catching_up(hist, now_mono_ns: int, delay_ms, cfg: dict) -> bool:
@@ -65,9 +74,17 @@ def catching_up(hist, now_mono_ns: int, delay_ms, cfg: dict) -> bool:
     return wall_ms > 0 and gained_ms > wall_ms + CATCHUP_MARGIN_MS
 
 
-# Clock skew is judged on the worst offset (receipt wall time minus publication time) among the lines accepted in
-# the last SKEW_WINDOW_MS: a delayed line, whose offset is large, never clears a skew seen moments before it.
+# Clock skew is judged on the worst offset (receipt wall time minus publication time) among the LIVE lines accepted in
+# the last SKEW_WINDOW_MS: a delayed line, whose offset is large, never clears a skew seen moments before it. Skew is a
+# label and a correction (behind_ms is added to the delay as a lower bound of the true age), never a withholding state.
+# Silence doesn't clear it: the two clocks don't change because the feed is quiet; a window of well-clocked lines does.
+# `bad` is a deprecated alias of `suspected`, kept for readers of node_status.
 SKEW_WINDOW_MS = 10_000
+
+
+def _skew_reset() -> dict:
+    return {"suspected": False, "bad": False, "behind_ms": 0, "last_offset_ms": None, "worst_offset_ms": None,
+            "ahead_ms": None, "window_ms": SKEW_WINDOW_MS, "samples": 0, "last_sample_mono_ns": None}
 
 NS = 1_000_000_000
 # Families delivered only with a market's full data. A relay's executions view (profile hl-relay-2) carries the flow
@@ -93,6 +110,7 @@ class Family:
     wm_block_time_ms: int | None = None
     wm_recv_wall_ms: int | None = None
     wm_recv_mono_ns: int | None = None
+    valid_since_mono_ns: int | None = None  # when the family became valid (the measuring window starts here)
 
     def invalidate(self, reason: str) -> None:
         self.valid = False
@@ -100,6 +118,7 @@ class Family:
         self.applied_through = None
         self.since_seq = None
         self.wm_block = self.wm_block_time_ms = self.wm_recv_wall_ms = self.wm_recv_mono_ns = None
+        self.valid_since_mono_ns = None
 
 
 @dataclass
@@ -144,6 +163,8 @@ class MarketFeed:
         self.block: int | None = None
         self.block_time_ms: int | None = None
         self.crossed: dict | None = None        # set when the book is seen crossed, cleared by a snapshot
+        self.first_valid_mono_ns: int | None = None   # when the market's first family became valid (the delay block's measuring)
+        self.invalidations = 0                         # gaps and other whole-market invalidations seen on this partition
         # After a relay switch to full data that kept the flow window: the copy from the relay's snapshot repeats
         # lines the client already received, with their original sequence numbers. The flow consumed every executions
         # and watermark line up to the position it had at the switch (the switch was checked continuous, and a
@@ -215,8 +236,8 @@ class FeedClient:
         self.labels: dict = {}
         self.replay: dict | None = None         # the replay status from REPLAY heartbeats
         self.connection = {"state": "never connected", "since_wall_ms": None, "reason": None}
-        self.skew = {"bad": False, "last_offset_ms": None, "worst_offset_ms": None, "window_ms": SKEW_WINDOW_MS}
-        self.skew_samples: deque[tuple[int, int]] = deque()     # (monotonic ns, offset ms) of accepted lines
+        self.skew = _skew_reset()
+        self.skew_samples: deque[tuple[int, int]] = deque()     # (monotonic ns, offset ms) of accepted LIVE lines
         self._accepted = False
         self.last_line_mono_ns: int | None = None
         self.last_heartbeat_mono_ns: int | None = None
@@ -240,7 +261,7 @@ class FeedClient:
 
     def _new_partition(self, why: str) -> None:
         self.skew_samples.clear()                    # a new session or replay learns its clock relationship anew
-        self.skew = {"bad": False, "last_offset_ms": None, "worst_offset_ms": None, "window_ms": SKEW_WINDOW_MS}
+        self.skew = _skew_reset()
         old = self.markets
         self.markets = {}
         for m, mf in old.items():
@@ -316,10 +337,11 @@ class FeedClient:
         else:
             self.unreadable_line("a feed line that is neither a control nor a market line")
             return
-        # The clock relationship is learned only from lines the current session accepted: a market line that
+        # The clock relationship is learned only from LIVE lines the current session accepted: a market line that
         # advanced its sequence, or the session's own hello or heartbeat. A duplicate, retired, foreign or malformed
-        # line never changes it, and a delayed one can't clear a skew seen within the window.
-        if self._accepted and isinstance(obj.get("pub_ms"), int):
+        # line never changes it, and a delayed one can't clear a skew seen within the window. A recording's stamps say
+        # nothing about this machine's clock, so REPLAY lines never touch it.
+        if self._accepted and self.mode != "REPLAY" and isinstance(obj.get("pub_ms"), int):
             self._note_clock(wall_ms - obj["pub_ms"], mono_ns)
 
     def _note_clock(self, off: int, mono_ns: int) -> None:
@@ -328,8 +350,32 @@ class FeedClient:
         while self.skew_samples and self.skew_samples[0][0] < horizon:
             self.skew_samples.popleft()
         worst = min(o for _, o in self.skew_samples)
-        self.skew = {"bad": worst < -self.cfg["skew_tolerance_ms"], "last_offset_ms": off, "worst_offset_ms": worst,
-                     "window_ms": SKEW_WINDOW_MS}
+        # A negative receipt offset can only be this clock behind the producer's: the worst one over the window is the
+        # least the clock is behind, and the delay counts it. Transit and buffering can't be told apart from a clock
+        # ahead, so a window whose every line arrived long after its stamp is noted (ahead_ms), never corrected away.
+        behind = -worst if worst < -self.cfg["skew_tolerance_ms"] else 0
+        self.skew = {"suspected": behind > 0, "bad": behind > 0, "behind_ms": behind, "last_offset_ms": off,
+                     "worst_offset_ms": worst, "ahead_ms": worst if worst > AHEAD_NOTE_MS else None,
+                     "window_ms": SKEW_WINDOW_MS, "samples": len(self.skew_samples), "last_sample_mono_ns": mono_ns}
+
+    def _measuring_max_ms(self) -> int:
+        """How long a family that just became valid reads 'measuring' before its missing watermark is said plainly:
+        four of the producer's watermark intervals (hello.limits), at least MEASURING_MIN_MS."""
+        wi = self.limits.get("watermark_interval_ms")
+        if isinstance(wi, int) and not isinstance(wi, bool) and wi > 0:
+            return max(MEASURING_MIN_MS, 4 * wi)
+        return MEASURING_MIN_MS
+
+    @staticmethod
+    def _became_valid(mf: MarketFeed, f: Family, mono_ns: int, market: bool = True) -> None:
+        """The moment a family became valid, recorded wherever f.valid flips to True (the swap for book and triggers,
+        the first depth or bands line, the flow's first watermark, the owner position snapshot): the measuring window
+        of its status runs from here. The market's own first validity (the delay block's measuring) is set by the
+        market families only: the position stream's watermarks judge the stream, not the market."""
+        if f.valid_since_mono_ns is None:
+            f.valid_since_mono_ns = mono_ns
+        if market and mf.first_valid_mono_ns is None:
+            mf.first_valid_mono_ns = mono_ns
 
     def _replay_session_ok(self, obj: dict) -> bool:
         rs = obj.get("replay_session")
@@ -669,6 +715,7 @@ class FeedClient:
             f = mf.fam[kind]
             if not f.valid:
                 f.valid, f.reason, f.since_seq = True, None, seq
+                self._became_valid(mf, f, mono_ns)
             f.last_change_seq = seq
         elif kind == "execs" and self._flow_repeat(mf, seq):
             self.counters["copy_repeats"] = self.counters.get("copy_repeats", 0) + 1
@@ -685,7 +732,7 @@ class FeedClient:
                 f.applied_through = seq
         if kind == "watermark":
             self._watermark(mf, seq, body, block, bt, wall_ms, mono_ns)
-        self._release_held(mf)
+        self._release_held(mf, mono_ns)
 
     # --- the owner position stream (4.8) ---------------------------------------------
     def _hello_stream(self, market: str, info) -> None:
@@ -796,9 +843,9 @@ class FeedClient:
             return
         if part == parts:
             ps.assembly = None
-            self._complete_stream_snapshot(mf, ps, a, seq)
+            self._complete_stream_snapshot(mf, ps, a, seq, mono_ns)
 
-    def _complete_stream_snapshot(self, mf: MarketFeed, ps: PosStream, a: Assembly, seq: int) -> None:
+    def _complete_stream_snapshot(self, mf: MarketFeed, ps: PosStream, a: Assembly, seq: int, mono_ns: int) -> None:
         names = (a.coverage or {}).get("fields")
         iu, ip = (names.index("user"), names.index("pos")) if (isinstance(names, list) and "user" in names and "pos" in names) else (0, 1)
         positions = {}
@@ -825,6 +872,7 @@ class FeedClient:
         ps.counters["snapshots_applied"] += 1
         f = ps.fam
         f.valid, f.reason, f.since_seq, f.applied_through, f.last_change_seq = True, None, seq, seq, seq
+        self._became_valid(mf, f, mono_ns, market=False)
         mf.note("owner positions snapshot applied", owners=len(positions), block=a.block)
 
     def _stream_delta(self, mf: MarketFeed, ps: PosStream, seq: int, body: dict) -> None:
@@ -898,6 +946,7 @@ class FeedClient:
             fl = mf.fam["flow"]
             if not mf.flow.restart_pending and not fl.valid:
                 fl.valid, fl.reason, fl.since_seq, fl.applied_through = True, None, seq, seq
+                self._became_valid(mf, fl, mono_ns)       # its watermark lands in the same pass: never 'measuring'
         for f in mf.fam.values():
             if f.valid and f.applied_through is not None and f.applied_through >= seq - 1:
                 f.wm_block, f.wm_block_time_ms = block, bt
@@ -985,7 +1034,7 @@ class FeedClient:
             return
         if part == parts:
             mf.assembly = None
-            self._complete_snapshot(mf, a)
+            self._complete_snapshot(mf, a, mono_ns)
 
     def _discard_assembly(self, mf: MarketFeed, reason: str) -> None:
         a = mf.assembly
@@ -1038,7 +1087,7 @@ class FeedClient:
             return NodeBook.from_snapshot(rows)
         return NodeTriggers.from_snapshot(rows, excluded)
 
-    def _complete_snapshot(self, mf: MarketFeed, a: Assembly) -> None:
+    def _complete_snapshot(self, mf: MarketFeed, a: Assembly, mono_ns: int) -> None:
         try:
             state = self._build(a.family, a.rows, a.coverage, a.excluded)
         except (BookError, TriggerError, ValueError, IndexError, TypeError) as exc:
@@ -1050,15 +1099,17 @@ class FeedClient:
             mf.counters["snapshots_rejected"] += 1
             return
         state.snapshot_total, state.snapshot_block, state.snapshot_block_time_ms = a.total, a.block, a.block_time_ms
-        self._offer(mf, a.family, a.through_seq, state, in_stream_last_seq=mf.last_seq)
+        self._offer(mf, a.family, a.through_seq, state, mf.last_seq, mono_ns)
 
     def offer_snapshot(self, market: str, family: str, through_seq: int, rows: list, coverage: dict | None = None,
-                       excluded: dict | None = None) -> str:
+                       excluded: dict | None = None, mono_ns: int | None = None) -> str:
         """A complete snapshot that reached the client outside its sequenced stream (a relay cache, a second
-        connection of the same session). Rule 6.4 applies; returns what happened."""
+        connection of the same session). Rule 6.4 applies; returns what happened. mono_ns is the moment it arrived
+        (the family's measuring window starts there if it becomes valid), now when not given."""
         mf = self.markets.get(market)
         if mf is None:
             return "no such market"
+        mono_ns = time.monotonic_ns() if mono_ns is None else mono_ns
         state = self._build(family, rows, coverage, excluded)
         if mf.last_seq is None or through_seq > mf.last_seq:
             # Ahead of the stream: held aside, unapplied, until the stream reaches its boundary.
@@ -1066,9 +1117,9 @@ class FeedClient:
             mf.counters["held_snapshots"] += 1
             mf.note("snapshot held aside (ahead of the stream)", family=family, through=through_seq)
             return "held"
-        return self._offer(mf, family, through_seq, state, in_stream_last_seq=None)
+        return self._offer(mf, family, through_seq, state, None, mono_ns)
 
-    def _offer(self, mf: MarketFeed, fam: str, through: int, state, in_stream_last_seq) -> str:
+    def _offer(self, mf: MarketFeed, fam: str, through: int, state, in_stream_last_seq, mono_ns: int) -> str:
         f = mf.fam[fam]
         if f.valid:
             if f.last_change_seq is not None and f.last_change_seq > through:
@@ -1079,7 +1130,7 @@ class FeedClient:
             if current is not None and current.snapshot_rows() != state.snapshot_rows():
                 mf.counters["snapshot_mismatches"] += 1
                 mf.note("snapshot differed from the applied state", family=fam, through=through)
-            self._swap(mf, fam, state, through)
+            self._swap(mf, fam, state, through, mono_ns)
             if fam == "triggers":   # nothing changed after its boundary: the state stands at the snapshot's block
                 mf.trig_data_block, mf.trig_data_block_time_ms = state.snapshot_block, state.snapshot_block_time_ms
             return "swapped"
@@ -1108,12 +1159,12 @@ class FeedClient:
             mf.counters["snapshots_rejected"] += 1
             mf.note("snapshot catch-up failed", family=fam, error=str(exc))
             return "rejected"
-        self._swap(mf, fam, state, through, last_change=applied)
+        self._swap(mf, fam, state, through, mono_ns, last_change=applied)
         if fam == "triggers":       # the state stands at the last caught-up delta's block, else the snapshot's
             mf.trig_data_block, mf.trig_data_block_time_ms = data_block, data_bt
         return "swapped"
 
-    def _swap(self, mf: MarketFeed, fam: str, state, through: int, last_change: int | None = None) -> None:
+    def _swap(self, mf: MarketFeed, fam: str, state, through: int, mono_ns: int, last_change: int | None = None) -> None:
         if fam == "book":
             if mf.book is not None:
                 state.changes = mf.book.changes          # keep the labelled change history across a swap
@@ -1126,6 +1177,7 @@ class FeedClient:
         f.valid, f.reason = True, None
         if not was_valid:
             f.since_seq = mf.last_seq
+            self._became_valid(mf, f, mono_ns)
         f.applied_through = mf.last_seq
         lc = through if last_change is None else max(through, last_change)
         f.last_change_seq = max(lc, f.last_change_seq or 0) if was_valid else lc
@@ -1133,14 +1185,14 @@ class FeedClient:
         if fam == "book":
             self._check_crossed(mf, mf.last_seq, from_snapshot=True)
 
-    def _release_held(self, mf: MarketFeed) -> None:
+    def _release_held(self, mf: MarketFeed, mono_ns: int) -> None:
         if not mf.held:
             return
         keep = []
         for h in mf.held:
             # Swapped in only once the stream reaches its boundary, so nothing at or before it lands on top.
             if mf.last_seq is not None and mf.last_seq >= h["through"]:
-                self._offer(mf, h["family"], h["through"], h["state"], in_stream_last_seq=None)
+                self._offer(mf, h["family"], h["through"], h["state"], None, mono_ns)
             else:
                 keep.append(h)
         mf.held = keep
@@ -1159,6 +1211,8 @@ class FeedClient:
         mf.crossed = None
         mf.panels = None          # history, walls and burst state never bridge a gap
         mf.wm_hist.clear()        # nor does the node feed's averaged delay: it restarts at the next timed watermark
+        mf.first_valid_mono_ns = None
+        mf.invalidations += 1
         mf.flow_seen_through_seq = None
         mf.flow.boundary(reason)
         mf.note("invalidated", reason=reason)
@@ -1186,47 +1240,75 @@ class FeedClient:
                                                          "clears it")}
         if self.mode == "REPLAY":
             return out | {"state": "REPLAY", "reason": None, "replay": self.replay}
-        if self.skew["bad"]:
-            return out | {"state": "UNKNOWN",
-                          "reason": f"clock skew: this machine's clock is up to {-self.skew['worst_offset_ms']} ms behind "
-                                    f"the producer's (worst over the last {SKEW_WINDOW_MS // 1000} s), so ages can't be "
-                                    "bounded"}
         if f.wm_recv_mono_ns is None:
-            return out | {"state": "STALE", "reason": "no freshness-advancing watermark since this family became valid"}
+            # Valid, but no timed watermark has covered it yet: the delay isn't measured. Said as measuring for a
+            # short while after the family became valid, then as a missing watermark; nothing is withheld either way.
+            if f.valid_since_mono_ns is None:
+                return self._with_connection(out | {"state": "STALE", "reason": "no freshness-advancing watermark since this family became valid"})
+            since = max(0.0, (now_mono_ns - f.valid_since_mono_ns) / 1e6)
+            if since <= self._measuring_max_ms():
+                return self._with_connection(out | {"state": "STALE", "measuring": True,
+                                                    "reason": f"measuring the delay: no timed watermark since this family became valid {since / 1000:.1f} s ago"})
+            return self._with_connection(out | {"state": "STALE", "no_watermark_ms": round(since),
+                                                "reason": f"no timed watermark for {since / 1000:.1f} s since this family became valid"})
         if f.wm_block_time_ms is None:
-            return out | {"state": "STALE", "reason": "the last watermark carried no source time, so its age can't be bounded"}
+            return self._with_connection(out | {"state": "STALE", "reason": "the last watermark carried no source time, so its age can't be bounded"})
         since_ms = (now_mono_ns - f.wm_recv_mono_ns) / 1e6
+        corr = int(self.skew.get("behind_ms") or 0)
         out["watermark_age_ms"] = round(since_ms)
-        out["source_age_ms"] = round((f.wm_recv_wall_ms - f.wm_block_time_ms) + since_ms)
-        d = self.delay(market, now_mono_ns, hist=mf.opos.wm_hist if fam == "owner_pos" else None)
+        out["source_age_ms"] = round((f.wm_recv_wall_ms - f.wm_block_time_ms) + since_ms) + corr
+        d = self.delay(market, now_mono_ns, hist=mf.opos.wm_hist if fam == "owner_pos" else None, corr_ms=corr)
         out["delay_ms"] = d["delay_ms"]
+        out["clock_skew_ms"] = d["clock_skew_ms"]
         state, reason = delay_state(d["delay_ms"], self.cfg)
         # The flag is judged on the same averaged delay as the state, so it never sits on a LIVE family; the figure it
-        # quotes is that average, the one the note, the chip and delay_ms show.
+        # quotes is that average (corrected for clock skew, as served), the one the note, the chip and delay_ms show.
         out["catching_up"] = bool(d.get("catching_up")) and state != "LIVE"
         if out["catching_up"]:
             reason = (f"catching up: the feed is replaying what it buffered, so the node's time advances faster than the "
                       f"clock (the delay is {d['delay_ms'] / 1000:.1f} s, {self.cfg['delay_window_ms'] / 1000:g} s average, "
                       f"and falling)")
-        return out | {"state": state, "reason": reason}
+        return self._with_connection(out | {"state": state, "reason": reason})
 
-    def delay(self, market: str, now_mono_ns: int | None = None, hist=None) -> dict:
+    def _with_connection(self, out: dict) -> dict:
+        """A valid family's status while the feed connection isn't up: it names the connection's state, and a late
+        reason begins "disconnected:" so every reader says the feed is down beside the data it still serves. "never
+        connected" is the state of a client whose transport hasn't reported yet (lines fed directly, as the tests do):
+        lines are arriving, so it isn't a drop. Not applied to INVALID or REPLAY."""
+        state = self.connection.get("state")
+        if state in ("connected", "never connected"):
+            return out
+        out["connection"] = state
+        if out.get("state") in ("BEHIND", "STALE"):
+            why = self.connection.get("reason")
+            prefix = f"disconnected: the feed connection is {state}" + (f" ({why})" if why else "")
+            out["reason"] = f"{prefix}; {out['reason']}" if out.get("reason") else prefix
+        return out
+
+    def delay(self, market: str, now_mono_ns: int | None = None, hist=None, corr_ms: int = 0, gaps: int | None = None) -> dict:
         """The node feed's delay for a market: the age of its latest watermark (receipt wall time minus block time,
         plus the time since receipt), averaged exactly over the last delay_window_ms (or since the first watermark,
-        if that is shorter), and its current value. Heartbeats don't count: a silent feed's delay keeps growing."""
+        if that is shorter), and its current value, each plus the clock-skew correction the caller passes (corr_ms,
+        skew.behind_ms: a lower bound of the true age when this clock reads behind the producer's; clock_skew_ms
+        carries it, None when none). The catching-up claim is gated on the corrected average and judged on the raw
+        offsets. Heartbeats don't count: a silent feed's delay keeps growing. gaps: how many invalidations the history
+        belongs to (the market's when not given), for the wording while no watermark has arrived."""
         now_mono_ns = time.monotonic_ns() if now_mono_ns is None else now_mono_ns
         mf = self.markets.get(market)
         win = self.cfg["delay_window_ms"]
+        corr = int(corr_ms or 0)
         base = {"window_ms": win, "delayed_after_ms": self.cfg["delayed_after_ms"],
-                "stale_after_ms": self.cfg["stale_after_ms"]}
+                "stale_after_ms": self.cfg["stale_after_ms"], "clock_skew_ms": corr or None}
         allh = list(hist) if hist is not None else (list(mf.wm_hist) if mf is not None else [])
         if not allh:
-            return base | {"delay_ms": None, "current_ms": None,
-                           "reason": "no timed watermark from this source yet (since the start or the last gap)"}
+            n_gaps = (mf.invalidations if mf is not None else 0) if gaps is None else gaps
+            reason = ("waiting for the first watermark from this source" if mf is None or n_gaps == 0
+                      else "no timed watermark from this source since the last gap")
+            return base | {"delay_ms": None, "current_ms": None, "reason": reason}
         hist = [h for h in allh if h[0] <= now_mono_ns]
         if not hist:
             # Judged at a moment before the first watermark's receipt (another clock): its age is its receipt delay.
-            return base | {"delay_ms": round(allh[0][1]), "current_ms": round(allh[0][1]), "covered_ms": 0}
+            return base | {"delay_ms": round(allh[0][1]) + corr, "current_ms": round(allh[0][1]) + corr, "covered_ms": 0}
         lo = now_mono_ns - win * 1_000_000
         total, covered = 0.0, 0.0
         for i, (r, off) in enumerate(hist):
@@ -1240,5 +1322,5 @@ class FeedClient:
             covered += span
         cur = hist[-1][1] + (now_mono_ns - hist[-1][0]) / 1e6
         avg = total / covered if covered > 0 else cur
-        return base | {"delay_ms": round(avg), "current_ms": round(cur), "covered_ms": round(covered),
-                       "catching_up": catching_up(hist, now_mono_ns, round(avg), self.cfg)}
+        return base | {"delay_ms": round(avg) + corr, "current_ms": round(cur) + corr, "covered_ms": round(covered),
+                       "catching_up": catching_up(hist, now_mono_ns, round(avg) + corr, self.cfg)}

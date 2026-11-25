@@ -87,7 +87,7 @@ DEPTH_AVAILABLE_FIELDS = {"bids", "asks"}
 BAND_ROW_FIELDS = {"lo", "hi", "kind", "side", "orders", "sz", "position_tpsl_orders"}
 BAND_OUTSIDE_FIELDS = {"below", "above"}
 BAND_OUTSIDE_ROW_FIELDS = {"kind", "side", "orders", "sz", "position_tpsl_orders"}
-# Nested control values (PROTOCOL.md section 11, revision 2.2: checked by value as well as by name).
+# Nested control values (PROTOCOL.md section 11, revision 2.3: checked by value as well as by name).
 HELLO_MARKET_FIELDS = {"next_seq", "start_seq", "oldest_seq", "snapshot"}
 LIMIT_FIELDS = {"watermark_interval_ms", "heartbeat_interval_ms", "depth_interval_ms", "depth_levels",
                 "bands_interval_ms", "band_range_bps", "bands_width", "snapshot_interval_ms",

@@ -1,7 +1,7 @@
 """Node mode: the l4-livefeed protocol v2 client and the node panels built on it (Handoff 1c Part B).
 
 The engine (or a relay) publishes newline-delimited JSON lines; PROTOCOL.md in the engine repository
-(l4-livefeed, protocol version 2, document revision 2.2) is the normative contract. This package is an
+(l4-livefeed, protocol version 2, document revision 2.3) is the normative contract. This package is an
 independent client implementation of it:
 
 - proto.py      constants, exact-decimal parsing, the per-kind field lists (used to check fixtures)

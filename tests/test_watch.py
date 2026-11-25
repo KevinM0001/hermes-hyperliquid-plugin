@@ -569,7 +569,7 @@ def test_hl_watch_is_registered_everywhere_and_the_schema_defines_it():
     assert "deck.watch" in (ROOT / "docs" / "SNAPSHOT.md").read_text()
     s = schema.load()
     m = s["metrics"]["deck.watch"]
-    assert s["version"] == "1.4.0" and any("deck.watch" in c for c in s["changes"] if c.startswith("1.3.0"))
+    assert s["version"] == "1.5.0" and any("deck.watch" in c for c in s["changes"] if c.startswith("1.3.0"))
     assert m["source"] == "watch" and "watch" in s["sources"]
     assert m["thresholds"] == {"middle_band_pct": [35, 65], "wave_delta": 0.05, "wave_min_minutes_per_half": "more than 10 covered minutes",
                                "range_24h_candles": "24 closed 1h", "range_7d_candles": "7 closed 1d, else 42 closed 4h",

@@ -10,9 +10,11 @@ A late family labels, it doesn't withhold (Kevin, Nov 10: present the informatio
 the time). The ladder, walls, thinning, stops, tape, order flow map, Flow Deck and burst buckets and wallet splits
 built on a family that has lapsed to BEHIND or STALE are served as built, with the family's state, reason and delay
 next to them and their "as of" note re-stated at the served delay, so a reader sees "BEHIND, 73.4 s behind" beside
-the numbers and the delay keeps counting up. Only no data, INVALID (a gap, a crossed book, a sequence hole, a lost
-family) and UNKNOWN (clock skew) withhold, at build time and here alike; a family that was usable when built never
-lapses into either by waiting, so nothing is withheld here that the build served.
+the numbers and the delay keeps counting up. Only no data and INVALID (a gap, a crossed book, a sequence hole, a lost
+family) withhold, at build time and here alike (UNKNOWN is reserved: never produced since 1.1.0, still withheld by the
+`usable` checks should a reader meet one); a family that was usable when built never lapses into either by waiting, so
+nothing is withheld here that the build served. A STALE status measuring its delay, or naming a missing watermark, is
+served as judged: non-LIVE statuses aren't re-aged.
 
 A historical snapshot (read by ID) is not aged: it is labelled as of its build time. REPLAY families run on the
 replay's own clock and are never aged. The tab's snapshot route isn't aged here either: the tab ages what it
@@ -65,7 +67,7 @@ def aged_view(view: dict | None, age_ms: float) -> dict | None:
     dl = view.get("delay")
     if isinstance(dl, dict) and dl.get("available") and dl.get("state") == "LIVE" and age_ms is None:
         dl = dict(dl, state="STALE", reason="the snapshot's age when served isn't known, so it can't be shown as current")
-    elif isinstance(dl, dict) and dl.get("available") and dl.get("state") != "UNKNOWN" and age_ms is not None:
+    elif isinstance(dl, dict) and dl.get("available") and age_ms is not None:
         dl = dict(dl, delay_ms=round(dl["delay_ms"] + age_ms), current_ms=round(dl["current_ms"] + age_ms),
                   aged_by_ms=round(age_ms))
         state, reason = delay_state(dl["delay_ms"], dl | {"delay_window_ms": dl["window_ms"]})

@@ -575,7 +575,7 @@ def test_serving_time_withholds_the_measurement_and_keeps_the_alert():
 
 def test_schema_defines_the_move_alert():
     s = schema.load()
-    assert s["version"] == "1.4.0"
+    assert s["version"] == "1.5.0"
     m = s["alerts"]["move"]
     assert {"formula", "threshold", "units", "inputs", "side_convention", "window", "reset_rule", "completeness_rule",
             "event", "state", "evidence", "config"} <= set(m)
@@ -591,6 +591,7 @@ def test_schema_defines_the_move_alert():
     assert "starts the rule afresh" in m["reset_rule"] and "new run id" in m["reset_rule"]   # a collector restart
     assert "0 to 100 percent" in m["config"] and "0 to 86400 s" in m["config"]
     assert any(c.startswith("1.4.0 (decision of Nov 24): alerts.move") for c in s["changes"])
+    assert any(c.startswith("1.5.0 (decision of Nov 24") for c in s["changes"])     # present delayed data (1.1.0)
     assert move_mod.WINDOWS == (("5m", 300_000), ("1h", 3_600_000)) and move_mod.BUCKET_MS == 15_000
     assert move_mod.RETAIN_MS == 3_615_000 and move_mod.NO_SEGMENT == "no coverage segment yet"
 

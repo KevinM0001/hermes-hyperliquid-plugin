@@ -497,7 +497,8 @@ def test_the_shadow_runners_live_recording_gives_estimates_on_live_data():
 
 def test_an_inconsistent_stream_watermark_never_advances_the_familys_freshness():
     """Review B1 on the stream's own sequence: a watermark whose through_seq isn't its seq - 1 is counted and ignored;
-    the family stays STALE ("no freshness-advancing watermark") until the next consistent one."""
+    the family stays STALE (measuring its delay: no timed watermark since it became valid; a missing watermark once the
+    measuring window has passed) until the next consistent one."""
     h, msgs = read_recording(HAND)
     c = client(cfg=NO_AGE)
     c.on_line(hello_from(h), msgs[0][0] - 1, 0)
@@ -509,7 +510,9 @@ def test_an_inconsistent_stream_watermark_never_advances_the_familys_freshness()
     ps = c.markets[M].opos
     now = (msgs[first_wm][0] + 100, (first_wm + 2) * 10 ** 9)
     st = c.family_status(M, "owner_pos", *now)
-    assert ps.fam.valid and st["state"] == "STALE" and "no freshness-advancing watermark" in st["reason"]
+    assert ps.fam.valid and st["state"] == "STALE" and "delay_ms" not in st
+    assert (st.get("measuring") is True and st["reason"].startswith("measuring the delay")) or \
+        (isinstance(st.get("no_watermark_ms"), int) and st["reason"].startswith("no timed watermark for"))
     assert ps.counters["watermarks_inconsistent"] == 1 and not ps.wm_hist
     nxt = next(i for i, (_, m) in enumerate(msgs) if i > first_wm and m.get("market") == S and m["kind"] == "watermark")
     for i, (rx, m) in enumerate(msgs[first_wm + 1:nxt + 1], first_wm + 1):

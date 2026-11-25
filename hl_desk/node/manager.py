@@ -273,11 +273,34 @@ class NodeManager:
                 "tool_subscriptions": {m: {"connection": dict(t["client"].connection), "leases": t["leases"]}
                                        for m, t in self.tool_clients.items()}}
 
+    def _skew_status(self) -> dict:
+        """node_status.live.skew: the live client's clock relationship as a label (never a withholding state). The
+        evidence window is named honestly: the lines it was judged on were received over the last 10 s, or, when the
+        feed has been quiet since, between A and A + 10 s ago (the skew stands until well-clocked lines clear it)."""
+        skew = dict(self.live.skew)
+        last = skew.pop("last_sample_mono_ns", None)
+        age = max(0, round((time.monotonic_ns() - last) / 1e6)) if last else None
+        skew["last_sample_age_ms"] = age
+        win_ms = skew.get("window_ms") or 10_000
+        win = win_ms // 1000
+        window = ("over the last %d s" % win if age is None or age <= win_ms
+                  else "between %d s and %d s ago" % (age // 1000, age // 1000 + win))
+        behind = skew.get("behind_ms") or 0
+        skew["note"] = (f"this machine's clock read at least {behind / 1000:.1f} s behind the producer's stamps on the "
+                        f"lines received {window}; the node feed's delay counts that amount (a lower bound, assuming the "
+                        "producer's stamps are accurate: network transit can't be told apart from a clock ahead)"
+                        if skew.get("suspected") else None)
+        ahead = skew.get("ahead_ms")
+        skew["ahead_note"] = (f"every line received over the last {win} s arrived at least {ahead / 1000:.1f} s after its "
+                              "publication stamp: transit or buffering, or this machine's clock is ahead of the producer's "
+                              "by up to that amount; the delay counts it" if ahead else None)
+        return skew
+
     def status(self) -> dict:
         return {"live": None if self.live is None else {
                     "source": source_label(self.live.source), "connection": dict(self.live.connection),
                     "epoch": self.live.epoch, "session": self.live.session,
-                    "counters": dict(self.live.counters), "skew": dict(self.live.skew),
+                    "counters": dict(self.live.counters), "skew": self._skew_status(),
                     "relay": self.relay_status()},
                 "replay": None if self.player is None else self.player.status() | {"error": self.replay_error},
                 "configured": {"node_feed": self.cfg.node_feed or None,

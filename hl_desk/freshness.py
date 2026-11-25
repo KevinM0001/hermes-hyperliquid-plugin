@@ -6,11 +6,18 @@ A value is fresh only when BOTH hold (schema freshness, decision of Nov 8):
 - its source timestamp is recent: local_now - source_time, widened by the
   local clock's known error bound (hl_desk.clock), is within its source-age
   limit, and isn't ahead of local time by more than that bound allows.
-A delayed backlog that keeps advancing is "delayed"; with no known clock
-bound, or for a field with no source timestamp (activeAssetCtx), it is
-"unverified". Status is re-evaluated whenever a snapshot is built, so a
-silent socket still turns data stale. A connected socket, a pong or a
-repeated identical message never counts as progress.
+The rule since 1.1.0 (the owner's rule of Nov 24: present delayed data):
+an advancing feed whose source time is old is "delayed" and its values are
+shown, labelled; an advancing feed whose source time can't be verified
+against the local clock (no known bound, a source time ahead of local time
+beyond the bound, a source age within the bound of the limit), or that has
+no source timestamp (activeAssetCtx), is "unverified" and its values are
+shown, labelled; no progress withholds (stale, a quiet trades feed, bbo,
+warming up, disconnected, stopped). Every status carries feed_advancing and
+values ("shown" | "withheld"), what the build did with the values gated on
+it. Status is re-evaluated whenever a snapshot is built, so a silent socket
+still turns data stale. A connected socket, a pong or a repeated identical
+message never counts as progress.
 """
 
 from __future__ import annotations
@@ -92,6 +99,11 @@ class FieldTracker:
             "messages": self.messages,
             "messages_without_progress": self.non_progress,
         }
+        # The progress signal advanced within max_age_s on the monotonic clock; False with the link stopped or
+        # disconnected, or nothing received, or the limit passed.
+        advancing = (link not in ("stopped", "disconnected") and self.messages > 0 and age is not None
+                     and self.max_age_s is not None and age <= self.max_age_s)
+        out["feed_advancing"] = advancing
         if link == "stopped":
             status, reason = "stopped", "collector is not running"
         elif link == "disconnected":
@@ -115,6 +127,11 @@ class FieldTracker:
                 reason = f"{self.exceeded_reason} (no progress for {age:.1f} s, max age {self.max_age_s} s)"
         out["status"] = status
         out["reason"] = reason
+        # What the build does with every value gated on this field: shown (labelled by the status when not fresh)
+        # while the feed advances and only its source time is old or can't be verified; withheld otherwise (bbo has
+        # no progress signal and is never shown).
+        out["values"] = ("shown" if advancing and status in ("fresh", "delayed", "unverified") and self.basis != "none"
+                         else "withheld")
         return out
 
     def _source_recency(self, now_wall_ms, clock, out: dict) -> tuple[str, str | None]:
@@ -133,10 +150,13 @@ class FieldTracker:
             return "unverified", f"source recency can't be established: {basis}"
         if est < -(bound + self.FUTURE_TOLERANCE_S):
             return "unverified", (f"source time is {-est:.1f} s ahead of local time, beyond the clock bound "
-                                  f"({bound:.3f} s): the clock relationship doesn't hold")
+                                  f"({bound:.3f} s): this machine's clock is at least {-est:.1f} s behind the venue's")
         if est - bound > self.source_max_age_s:
+            # Under an assumed bound the other cause can't be ruled out: a clock ahead of the venue's by more than it.
+            other = (", or this machine's clock is ahead of the venue's by more than its assumed bound"
+                     if str(basis).startswith("assumed") else "")
             return "delayed", (f"source time is {est:.1f} s old (limit {self.source_max_age_s} s, clock bound "
-                               f"{bound:.3f} s): the feed is advancing but behind")
+                               f"{bound:.3f} s): the feed is advancing but behind" + other)
         if est + bound > self.source_max_age_s:
             return "unverified", (f"source age {est:.1f} s is within the clock bound ({bound:.3f} s) of its "
                                   f"{self.source_max_age_s} s limit")
