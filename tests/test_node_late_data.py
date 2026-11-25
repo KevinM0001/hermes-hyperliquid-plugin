@@ -70,11 +70,17 @@ def _expected_state(delay_ms: float) -> str:
 
 
 def _check_late(block: dict, st: dict, label: str, live: dict) -> None:
-    """A late block: the family's state and its "as of" note beside the numbers, which are the LIVE build's own."""
+    """A late block: the family's state and its "as of" note beside the numbers, which are the LIVE build's own. A
+    family whose feed went quiet past the silence threshold while the connection is up (heartbeats, no watermark) is
+    said as silent, apart from a node that is behind (Nov 25): its note adds the silence and its reason begins
+    "feed silent:"."""
     assert block.get("available") is not False
     assert block["freshness"] == st["state"]
-    assert block["as_of_note"] == (f"as of the node's {label} at {iso_ms(st['watermark_block_time_ms'])}, "
-                                   f"{st['delay_ms'] / 1000:.1f} s behind")
+    note = f"as of the node's {label} at {iso_ms(st['watermark_block_time_ms'])}, {st['delay_ms'] / 1000:.1f} s behind"
+    if isinstance(st.get("silent_ms"), int):
+        note += f"; the feed has been silent for {st['silent_ms'] / 1000:.1f} s"
+        assert st["reason"].startswith("feed silent: no watermark from the node feed for") and "lines still arrive" in st["reason"], st["reason"]
+    assert block["as_of_note"] == note
     assert _numbers(block) == _numbers(live), label
 
 
@@ -155,6 +161,11 @@ def test_a_family_behind_then_stale_serves_its_panels_with_the_state_and_delay(s
         want = _expected_state(_expected_delay(wms, t))
         assert st["state"] == want and abs(st["delay_ms"] - _expected_delay(wms, t)) <= 1 and st["delay_ms"] > prev
         assert v["delay"]["state"] == want and v["delay"]["delay_ms"] == st["delay_ms"]   # the delay object as before
+        # the quiet feed: past the silence threshold (the delayed limit, 2 s here) a late family says the feed is silent,
+        # with the time since the last watermark; a LIVE family never does; the delay block says the same
+        assert ("silent_ms" in st) is (want != "LIVE") and ("silent_ms" in v["delay"]) is (want != "LIVE"), (k, st)
+        if want != "LIVE":
+            assert abs(st["silent_ms"] - k * 1000) <= 1 and v["delay"]["silent_ms"] == st["silent_ms"] and v["delay"]["reason"] == st["reason"]
         prev = st["delay_ms"]
         states.append(want)
         got = _blocks(plugin)

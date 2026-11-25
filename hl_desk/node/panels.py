@@ -20,7 +20,7 @@ from .book import NodeBook
 from .flow import activity_buckets, liquidations, wallet_split, wallet_splits
 from .flow_map import FlowMapState, build as build_flow_map
 from .taker_flow import INTERVAL_MS as TAKER_FLOW_INTERVAL_MS, TakerFlowState, build as build_taker_flow
-from .transport import source_label
+from .transport import RESUMING_REASON, source_label
 from .triggers import (CENSUS_EXCLUSIONS, EST_COUNTED_NEARER, EST_MISSING, EST_NOT_YET, MAP_PLAUSIBLE_RATIO, category, census,
                        estimates)
 from .proto import DOC_REVISION, OWNER_POS_SUFFIX, dec, fmt, num
@@ -58,7 +58,39 @@ def as_of_note(label: str, st: dict | None) -> str | None:
         # the time is still named, the verb is "catching up" and the figure is the delay, which is falling.
         return f"catching up: the node's {label}{when}, {d / 1000:.1f} s behind and falling"
     gone = "; the feed is disconnected" if str(st.get("reason") or "").startswith("disconnected:") else ""
-    return f"as of the node's {label}{when}, {d / 1000:.1f} s behind{gone}"
+    sm = st.get("silent_ms")
+    quiet = (f"; the feed has been silent for {sm / 1000:.1f} s" if isinstance(sm, (int, float)) and not isinstance(sm, bool) else "")
+    return f"as of the node's {label}{when}, {d / 1000:.1f} s behind{gone}{quiet}"
+
+
+def _state_word(st) -> str:
+    """The word a withheld block names its family by: "loading" for an INVALID family whose snapshot is expected (the
+    status carries loading), else the state (INVALID for a fault, UNKNOWN reserved)."""
+    return "loading" if isinstance(st, dict) and st.get("loading") is True else str((st or {}).get("state"))
+
+
+def _loading(st) -> dict:
+    """The loading flag a block withheld on a loading family carries beside available false and its reason."""
+    return {"loading": True} if isinstance(st, dict) and st.get("loading") is True else {}
+
+
+def _market_loading(client, demand: dict | None = None) -> dict:
+    """The loading flag of a block withheld because the market has no data yet, under the connection rule."""
+    return {"loading": True} if client is not None and client._expecting_data(demand) else {}
+
+
+def connection_block(client, demand: dict | None, now_mono_ns: int | None = None) -> dict:
+    """The feed connection as served (market.node.live.connection, node_status.live.connection): the client's
+    connection dict plus last_line_age_ms (since the last line of any kind on it, judged on the build's clock; null
+    before the first line) and, while the feed is paused but a node panel is on screen again, the resuming reason in
+    place of the paused one (the state word stays idle)."""
+    now = time.monotonic_ns() if now_mono_ns is None else now_mono_ns
+    out = dict(client.connection)
+    last = client.last_line_mono_ns
+    out["last_line_age_ms"] = None if last is None else max(0, round((now - last) / 1e6))
+    if out.get("state") == "idle" and isinstance(demand, dict) and demand.get("panel_on_screen"):
+        out["reason"] = RESUMING_REASON
+    return out
 
 
 def late_fields(label: str, st: dict) -> dict:
@@ -331,29 +363,42 @@ def _liquidation_bursts(mf, ps: PanelState, opts: dict, block_time_ms=None) -> N
 
 # --- views -------------------------------------------------------------------------
 
-def node_delay(client, market: str, now_mono_ns=None) -> dict:
+def node_delay(client, market: str, now_mono_ns=None, demand: dict | None = None) -> dict:
     """The node feed's delay for the market on screen (the tab's counter): the latest watermark's age averaged over
     the last 5 s plus the clock-skew correction (clock_skew_ms), its current value, and the state it gives (LIVE,
     BEHIND as "delayed", STALE; never UNKNOWN). Before the first timed watermark it isn't available: measuring while
-    the market's first valid family is within the measuring window, else waiting for the first watermark (or, after a
-    gap, for the next one). A replay has no delay: it runs on its own clock."""
+    the market's first valid family is within the measuring window, else waiting for the first watermark (loading
+    while the connection is expected to deliver one; or, after a gap, for the next one). A silent feed (no watermark
+    past the silence threshold while connected) is said as such (silent_ms); the catching-up claim carries its hold's
+    remainder (catching_up_hold_ms). A replay has no delay: it runs on its own clock."""
     from .client import delay_state
     if client.mode == "REPLAY":
         return {"available": False, "reason": "a replay runs on its own clock: no live delay"}
     d = client.delay(market, now_mono_ns, corr_ms=client.skew.get("behind_ms") or 0)
     state, reason = delay_state(d.get("delay_ms"), d | {"delay_window_ms": d["window_ms"]})
     out = {"available": d.get("delay_ms") is not None, "state": state, "reason": reason or d.get("reason")} | d
+    mf = client.markets.get(market)
+    now = time.monotonic_ns() if now_mono_ns is None else now_mono_ns
     if d.get("delay_ms") is None:
-        mf = client.markets.get(market)
-        now = time.monotonic_ns() if now_mono_ns is None else now_mono_ns
         measuring = (mf is not None and mf.first_valid_mono_ns is not None
                      and (now - mf.first_valid_mono_ns) / 1e6 <= client._measuring_max_ms())
         if measuring:
             out["measuring"] = True
             out["reason"] = "measuring the delay: no timed watermark from this source yet"
+        elif out["reason"] == "waiting for the first watermark from this source" and client._expecting_data(demand):
+            out["loading"] = True            # the first snapshot is expected; never after a gap
     if "catching_up" in d:
-        # The claim rides only with a BEHIND or STALE state (as on the families).
+        # The claim rides only with a BEHIND or STALE state (as on the families), with its hold's remainder.
         out["catching_up"] = bool(d["catching_up"]) and state in ("BEHIND", "STALE")
+        if out["catching_up"]:
+            out["catching_up_hold_ms"] = d["catching_up_hold_ms"]
+        else:
+            out.pop("catching_up_hold_ms", None)
+    if out["available"] and state != "LIVE" and not out.get("catching_up") and mf is not None:
+        s = client._silence(mf.wm_hist, now)
+        if s is not None:
+            out["silent_ms"] = s
+            out["reason"] = client._silent_reason(s, d["delay_ms"], state, now)
     return out
 
 
@@ -404,15 +449,20 @@ def execs_only_reason(client, market: str, demand: dict | None = None) -> str:
 
 
 def families(client, market: str, now_wall_ms=None, now_mono_ns=None, demand: dict | None = None) -> dict:
-    out = {f: client.family_status(market, f, now_wall_ms, now_mono_ns)
+    out = {f: client.family_status(market, f, now_wall_ms, now_mono_ns, demand)
            for f in ("book", "triggers", "depth", "bands", "flow")}
     for st in out.values():
         if st.get("state") == "INVALID" and str(st.get("reason") or "").startswith(EXECS_ONLY_PREFIX):
             st["reason"] = execs_only_reason(client, market, demand)
+            if isinstance(demand, dict) and demand.get("full_market") == market and client._expecting_data(demand):
+                # the plugin wants this market in full and the relay has yet to follow: a snapshot is expected, so the
+                # pending switch reads loading, not a fault (the other branches, another tab holding the view or no tab
+                # open, stay INVALID)
+                st["loading"] = True
     mf = client.markets.get(market)
     if mf is not None and (mf.opos.offered or mf.opos.unavailable):
         # The owner position stream (PROTOCOL.md 4.8) once the handshake named it: its family, or why the feed has none.
-        out["owner_pos"] = client.family_status(market, "owner_pos", now_wall_ms, now_mono_ns)
+        out["owner_pos"] = client.family_status(market, "owner_pos", now_wall_ms, now_mono_ns, demand)
     return out
 
 
@@ -500,13 +550,13 @@ def owner_estimates(mf, fam: dict) -> tuple[dict | None, dict]:
 def book_validity(mf, fam_status: dict) -> tuple[bool, str | None]:
     st = fam_status["book"]
     if mf is None or mf.book is None or st["state"] == "INVALID":
-        return False, f"book {st['state']}: {st.get('reason')}"
+        return False, f"book {_state_word(st)}: {st.get('reason')}"
     if mf.crossed is not None:
         c = mf.crossed
         return False, (f"book crossed since seq {c['since_seq']} (best bid {fmt(c['best_bid'])} at or above best ask "
                        f"{fmt(c['best_ask'])}); invalid until a fresh snapshot clears it")
     if not usable(st):                 # UNKNOWN (reserved) withholds; BEHIND and STALE serve the book with their state
-        return False, f"book {st['state']}: {st.get('reason')}"
+        return False, f"book {_state_word(st)}: {st.get('reason')}"
     return True, None
 
 
@@ -1163,19 +1213,22 @@ def thinning(mf, depth: dict | None = None) -> dict:
 
 
 def market_view(client, market: str, opts: dict, now_wall_ms=None, now_mono_ns=None, demand: dict | None = None) -> dict:
-    """One market's node view. `demand` is the relay demand's status (which market the plugin wants in full and the
-    dashboard tabs it knows), read only for the wording of a market sent as executions only."""
+    """One market's node view. `demand` is the relay demand's status (which market the plugin wants in full, whether a
+    node panel is on screen, and the dashboard tabs it knows), read for the wording of a market sent as executions only
+    and for whether an awaited snapshot reads loading. Every block withheld on an INVALID family names the family with
+    the word its status gives ("book loading: ..." or "book INVALID: ...") and carries loading when the family does."""
     mf = client.markets.get(market)
     fam = families(client, market, now_wall_ms, now_mono_ns, demand)
     base = {"provenance": provenance(client, market), "families": fam,
-            "delay": node_delay(client, market, now_mono_ns),
-            "connection": dict(client.connection),
+            "delay": node_delay(client, market, now_mono_ns, demand),
+            "connection": connection_block(client, demand, now_mono_ns),
             "replay": dict(client.replay) if (client.mode == "REPLAY" and client.replay) else None}
     if mf is None:
-        conn = client.connection or {}
+        conn = base["connection"]
         why = (conn.get("reason") if conn.get("reason") and conn.get("state") in
                ("idle", "refused", "stopped", "full", "disconnected", "not configured", "dropped") else None)
-        return base | {"available": False, "reason": why or "no data for this market from this source yet"}
+        return base | {"available": False, "reason": why or "no data for this market from this source yet",
+                       **_market_loading(client, demand)}
     ps = state_of(mf)
     ok, why = book_validity(mf, fam)
     base["book"] = {"valid": ok, "reason": why, "crossed": None if mf.crossed is None else {
@@ -1185,19 +1238,20 @@ def market_view(client, market: str, opts: dict, now_wall_ms=None, now_mono_ns=N
     # Each block built on a family carries the family's state and, when it is BEHIND or STALE, the "as of" note:
     # served late with its delay stated, never as the present, and never withheld for lateness (Kevin, Nov 10).
     late = late_fields("book", fam["book"])
-    base["ladder"] = (ladder(mf, client, fam["triggers"]) | late) if ok else {"available": False, "reason": why}
-    base["walls"] = (walls(mf, ps) | late) if ok else {"available": False, "reason": why}
+    bl = _loading(fam["book"])
+    base["ladder"] = (ladder(mf, client, fam["triggers"]) | late) if ok else {"available": False, "reason": why, **bl}
+    base["walls"] = (walls(mf, ps) | late) if ok else {"available": False, "reason": why, **bl}
     depth = depth_bands(mf.book, mf.book.mid()) if ok and mf.book.mid() is not None else None
     base["thinning"] = (thinning(mf, depth) | {"book_time_ms": mf.block_time_ms, "freshness": fam["book"]["state"]} | late) if ok else {
-        "available": False, "reason": why, "note": THIN_NOTE}
-    base["history"] = history(ps, client, market) if mf.book is not None else {"available": False, "reason": why}
+        "available": False, "reason": why, "note": THIN_NOTE, **bl}
+    base["history"] = history(ps, client, market) if mf.book is not None else {"available": False, "reason": why, **bl}
     tst = fam["triggers"]
     if mf.triggers is not None and usable(tst):
         est, est_meta = owner_estimates(mf, fam)
         base["stops"] = late_fields("waiting stops", tst) | stop_bands(mf, client) | stop_map(
             mf, depth, None if depth is not None else (why or "no mid: one side of the book is empty"), est, est_meta)
     else:
-        base["stops"] = {"available": False, "reason": f"triggers {tst['state']}: {tst.get('reason')}"}
+        base["stops"] = {"available": False, "reason": f"triggers {_state_word(tst)}: {tst.get('reason')}", **_loading(tst)}
     rule = mf.flow.bursts
     base["bursts"] = ({"available": True, **_jsonable(rule.status())} if rule is not None else
                       {"available": False, "reason": "node-mode bursts aren't attached to this source"})
@@ -1206,10 +1260,10 @@ def market_view(client, market: str, opts: dict, now_wall_ms=None, now_mono_ns=N
         base["tape"] = {"rows": tape(mf), "coverage": mf.flow.coverage()} | late_fields("fills", fst)
         base["flow_map"] = flow_map(mf, base["provenance"], fst) | {"as_of_note": as_of_note("fills", fst)}
     else:
-        base["tape"] = {"available": False, "reason": f"node fills {fst['state']}: {fst.get('reason')}",
-                        "coverage": mf.flow.coverage()}
-        base["flow_map"] = {"available": False, "reason": f"node fills {fst['state']}: {fst.get('reason')}",
-                            "stream": "node fills", "provenance": base["provenance"], "freshness": fst}
+        base["tape"] = {"available": False, "reason": f"node fills {_state_word(fst)}: {fst.get('reason')}",
+                        "coverage": mf.flow.coverage(), **_loading(fst)}
+        base["flow_map"] = {"available": False, "reason": f"node fills {_state_word(fst)}: {fst.get('reason')}",
+                            "stream": "node fills", "provenance": base["provenance"], "freshness": fst, **_loading(fst)}
     base["liquidation_events"] = [ev | {"provenance": base["provenance"], "freshness": fam["flow"]}
                                   for ev in ps.liq_events]
     base["recent_events"] = list(mf.events)[:10]
@@ -1234,12 +1288,12 @@ def deck_buckets(client, market: str, start_ms: int, end_ms: int, now_wall_ms=No
     """Flow Deck activity buckets over (start_ms, end_ms], from node fills only."""
     mf = client.markets.get(market) if client else None
     if mf is None:
-        return {"available": False, "reason": "no node feed for this market"} | (
+        return {"available": False, "reason": "no node feed for this market", **_market_loading(client)} | (
             flow_meta(client, market, now_wall_ms, now_mono_ns) if client else {})
     ok, st = _flow_ok(client, market, now_wall_ms, now_mono_ns)
     meta = {"provenance": provenance(client, market), "freshness": st}
     if not ok:
-        return meta | {"available": False, "reason": f"node fills {st['state']}: {st.get('reason')}"}
+        return meta | {"available": False, "reason": f"node fills {_state_word(st)}: {st.get('reason')}", **_loading(st)}
     execs, cov, win = mf.flow.covered_window(start_ms, end_ms)
     if not cov["covers"]:
         return meta | {"available": False, "reason": cov["reason"], "coverage": cov}
@@ -1263,12 +1317,12 @@ def taker_flow(client, market: str, interval: str, times, now_wall_ms=None, now_
     base = {"stream": "node fills", "interval": interval, "bucket_s": TAKER_FLOW_INTERVAL_MS.get(interval, 0) // 1000}
     mf = client.markets.get(market) if client else None
     if mf is None:
-        return base | {"available": False, "reason": "no node data for this market from this source yet"} | (
-            flow_meta(client, market, now_wall_ms, now_mono_ns) if client else {})
+        return base | {"available": False, "reason": "no node data for this market from this source yet",
+                       **_market_loading(client)} | (flow_meta(client, market, now_wall_ms, now_mono_ns) if client else {})
     ok, st = _flow_ok(client, market, now_wall_ms, now_mono_ns)
     meta = base | {"provenance": provenance(client, market), "freshness": st}
     if not ok:
-        return meta | {"available": False, "reason": f"node fills {st['state']}: {st.get('reason')}"}
+        return meta | {"available": False, "reason": f"node fills {_state_word(st)}: {st.get('reason')}", **_loading(st)}
     return meta | build_taker_flow(getattr(mf, "taker_flow", None), mf.flow, interval, times) | {
         "as_of_note": as_of_note("fills", st)}
 
@@ -1277,12 +1331,12 @@ def wallet_buckets(client, market: str, users, start_ms: int, end_ms: int, now_w
     """Each listed wallet's own split over (start_ms, end_ms], from node fills only."""
     mf = client.markets.get(market) if client else None
     if mf is None:
-        return {"available": False, "reason": "no node feed for this market"} | (
+        return {"available": False, "reason": "no node feed for this market", **_market_loading(client)} | (
             flow_meta(client, market, now_wall_ms, now_mono_ns) if client else {})
     ok, st = _flow_ok(client, market, now_wall_ms, now_mono_ns)
     meta = {"provenance": provenance(client, market), "freshness": st}
     if not ok:
-        return meta | {"available": False, "reason": f"node fills {st['state']}: {st.get('reason')}"}
+        return meta | {"available": False, "reason": f"node fills {_state_word(st)}: {st.get('reason')}", **_loading(st)}
     execs, cov, win = mf.flow.covered_window(start_ms, end_ms)
     if not cov["covers"]:
         return meta | {"available": False, "reason": cov["reason"]}

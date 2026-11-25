@@ -625,8 +625,9 @@ def test_withheld_while_the_flow_family_is_not_usable_like_the_tape():
     v = panels.market_view(c, SP, OPTS, T0, T0 * 10 ** 6)
     assert v["families"]["flow"]["state"] == "INVALID"
     assert v["flow_map"]["available"] is False and v["tape"]["available"] is False
-    assert v["flow_map"]["reason"] == v["tape"]["reason"] == "node fills INVALID: no watermark yet"
-    assert set(v["flow_map"]) == {"available", "reason", "stream", "provenance", "freshness"}
+    assert v["flow_map"]["reason"] == v["tape"]["reason"] == "node fills loading: no watermark yet"   # expected, not a fault
+    assert v["flow_map"]["loading"] is True and v["tape"]["loading"] is True
+    assert set(v["flow_map"]) == {"available", "reason", "stream", "provenance", "freshness", "loading"}
     assert v["flow_map"]["stream"] == "node fills" and v["flow_map"]["provenance"]["mode"] == "LIVE"
     assert v["flow_map"]["freshness"] == v["families"]["flow"]
     f.wm(T0)

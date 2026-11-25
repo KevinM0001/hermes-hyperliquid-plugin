@@ -298,7 +298,12 @@ class NodeManager:
 
     def status(self) -> dict:
         return {"live": None if self.live is None else {
-                    "source": source_label(self.live.source), "connection": dict(self.live.connection),
+                    "source": source_label(self.live.source),
+                    # the served connection block: last_line_age_ms on this clock, the resuming reason while idle with a
+                    # node panel on screen (the same helper builds market.node.live.connection)
+                    "connection": panels.connection_block(
+                        self.live, self.demand.status(time.monotonic()) if self.demand is not None else None,
+                        time.monotonic_ns()),
                     "epoch": self.live.epoch, "session": self.live.session,
                     "counters": dict(self.live.counters), "skew": self._skew_status(),
                     "relay": self.relay_status()},

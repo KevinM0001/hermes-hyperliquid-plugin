@@ -7,12 +7,20 @@ connect never reads LIVE first, clock skew is a label (node_status.live.skew) an
 clock-relationship unverified values stay shown and labelled (freshness.<field>.values, market.labelled), only no
 progress withholds, a lapse to delayed at serving time relabels while a lapse to stale withholds, and an unsynchronized
 Linux clock gets an assumed, labelled bound (WSL 500 ms, otherwise 1000 ms). The schema and the docs say so.
+
+The follow-up of Nov 25 (sections B): a connected feed that stops sending is said as silent (silent_ms, "feed silent:"),
+apart from a node that is behind; an awaited snapshot reads loading on every surface (family, delay block, market view,
+every withheld block) under the connection rule, a fault never; the connection is named on INVALID statuses too and a
+served LIVE status re-judged past a limit keeps the "disconnected:" prefix; the start sequence's words never go
+backwards past one refinement; the paused feed says "resuming" while a node panel is on screen; every delay block but
+the replay stub carries its limits; schema 1.6.0.
 """
 
 from __future__ import annotations
 
 import json
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -20,10 +28,13 @@ import pytest
 import hl_desk
 from hl_desk import clock, schema, tools
 from hl_desk.node import panels
+from hl_desk.node.client import EXECS_ONLY_REASON, WAITING_REASON
+from hl_desk.node.serving import aged_status
+from hl_desk.node.transport import IDLE_REASON, RESUMING_REASON
 from hl_desk.serving_public import age_market
 
 from helpers import A, B, NS, T0, SnapRT, book_msg, make_desk, open_segment, trade
-from node_helpers import FIX, OPTS, XYZ, by_market, client, hello_from, jsonable, read_recording, surfaces  # noqa: F401
+from node_helpers import FIX, OPTS, XYZ, by_market, check_late, client, hello_from, jsonable, read_recording, surfaces  # noqa: F401
 from test_ladders import grouped
 
 ROOT = Path(hl_desk.__file__).resolve().parent.parent
@@ -618,15 +629,25 @@ def test_the_assumed_basis_reaches_the_snapshot_hl_status_and_the_fields(monkeyp
 
 def test_the_schema_and_docs_say_so():
     s = schema.load()
-    assert schema.version() == "1.5.0"
+    assert schema.version() == "1.6.0"
     assert "shown" in s["freshness"]["statuses"]["delayed"] and "shown" in s["freshness"]["statuses"]["unverified"]
     formula = s["metrics"]["node.family_state"]["formula"]
     assert "clock_skew_ms" in formula and "measuring" in formula and "disconnected:" in formula and "UNKNOWN when" not in formula
     assert "UNKNOWN is reserved" in formula
-    assert "still withholds a field that lapses to delayed" in s["freshness"]["in_the_tab"]
+    for word in ("under 5 s old", "held 10 s", "catching_up_hold_ms", "feed silent:", "loading", "never beside catching_up"):
+        assert word in formula, word
+    assert "older than 3 s" not in formula and "under 2 s old" not in formula
+    assert "loading marks an INVALID family" in s["metrics"]["node.family_state"]["completeness_rule"]
+    tab = s["freshness"]["in_the_tab"]
+    for word in ("no new snapshot for N s", "relabelled (listed in labelled)", "screen_lag_ms", "nothing is greyed",
+                 "Start/Stop buttons at the top of the page"):
+        assert word in tab, word
+    assert "still withholds a field that lapses to delayed" not in tab and "with its node values withheld" not in tab
     assert "lapse to delayed relabels" in s["freshness"]["served_latest"]
     assert "500 ms" in s["freshness"]["clock_relationship"]["local_clock_bound"] and "1000 ms" in s["freshness"]["clock_relationship"]["local_clock_bound"]
     assert any(c.startswith("1.5.0 (decision of Nov 24") and "present delayed data" in c for c in s["changes"])
+    new = [c for c in s["changes"] if c.startswith("1.6.0 (decision of Nov 25")]
+    assert len(new) == 1 and all(w in new[0] for w in ("catching_up_hold_ms", "silent_ms", "loading", "no new snapshot for N s"))
     texts = {rel: (ROOT / rel).read_text(encoding="utf-8") for rel in ("schema/metrics.v1.json", "README.md", "plugin.yaml", "docs/SNAPSHOT.md")}
     py = {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in (ROOT / "hl_desk").rglob("*.py")}
     docs = {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in (ROOT / "docs").glob("*.md")}
@@ -638,8 +659,23 @@ def test_the_schema_and_docs_say_so():
     assert panels.provenance(c, SP)["protocol"] == "l4-livefeed v2 (document revision 2.3)"
     readme = texts["README.md"]
     for word in ("WSL2", "500 ms", "1000 ms", "hermes plugins enable hyperliquid-desk", "sidebar", "revision 2.3", "c4919342",
-                 "1.1.0", "Hermes Desktop", "fcntl", "v0.23.4", "clock is ahead", "labelled"):
+                 "1.1.0", "Hermes Desktop", "fcntl", "v0.23.4", "clock is ahead", "labelled", "(v1.6.0)"):
         assert word in readme, word
+    assert "(v1.5.0)" not in readme
+    chips = next(l for l in readme.splitlines() if l.startswith("  - Each family's chip says"))
+    for word in ('"feed silent 35 s"', '"catching up, 40 s behind"', '"loading"', "or a view the relay doesn't send in full here"):
+        assert word in chips, word
+    assert "CATCHING UP (" not in readme
+    screen = next(l for l in readme.splitlines() if "The screen has a 30 s allowance" in l)
+    for word in ('"no new snapshot for N s"', 'relabelled "delayed"', "Start/Stop buttons at the top of the page"):
+        assert word in screen, word
+    assert "check the plugin's Start/Stop on the Desk" not in readme
+    snap_doc = texts["docs/SNAPSHOT.md"]
+    for word in ("catching_up_hold_ms", "silent_ms", "last_line_age_ms", "screen_lag_ms", "book loading:"):
+        assert word in snap_doc, word
+    assert "re-judges it only after 30 s on screen (the screen allowance, Nov 10); tools re-judge" not in snap_doc
+    assert "no node panel on screen for 60 s" not in snap_doc
+    assert "silent_ms" in skills["skills/hyperliquid-commentary/SKILL.md"]
     for rel in ("README.md", "schema/metrics.v1.json", "plugin.yaml", "docs/SNAPSHOT.md"):
         assert "500 ms" in texts[rel], rel
     me = Path(__file__).read_text(encoding="utf-8")
@@ -647,25 +683,47 @@ def test_the_schema_and_docs_say_so():
     for rel, text in {**texts, **py, **docs, **skills, "tests/test_present_delayed.py": me}.items():
         for bad in forbidden:
             assert bad not in text, (rel, bad)
+        assert "or this machine " + "was asleep" not in text, rel                 # no sleep clause: the clocks can't see one
+    # the tool's own glossary names the new fields
+    rt = SnapRT({"snapshot_id": "hd-x-1", "built_at": "2026-11-25T00:00:00Z", "built_at_ms": 0, "mode": "LIVE",
+                 "served": {"latest": True, "age_s": 0.0}, "markets": {"BTC": {"market": "BTC", "node": None}}})
+    status = json.loads(tools.run_tool("node_status", {}, rt))
+    assert status["ok"] and {"silent_ms", "loading", "catching_up_hold_ms", "connection", "catching_up"} <= set(status["states"])
+    assert "feed silent:" in status["states"]["silent_ms"] and "not a fault" in status["states"]["loading"]
+    assert "INVALID included" in status["states"]["connection"] and "catching_up_hold_ms" in status["states"]["catching_up"]
 
 
 # --- A.15 -----------------------------------------------------------------------------------------------------------
 
 def test_a_dropped_connection_is_named_on_every_family():
-    """After the feed connection drops every valid family's status names it: LIVE with connection "disconnected" and its
-    reason unchanged while the delay is still within the limit; STALE with a reason beginning "disconnected: ..." once
-    it isn't, the ladder served with "; the feed is disconnected" in its note. Reconnecting removes both."""
+    """After the feed connection drops every family's status names it, INVALID ones included: LIVE with connection
+    "disconnected" and its reason unchanged while the delay is still within the limit; STALE with a reason beginning
+    "disconnected: ..." once it isn't, the ladder served with "; the feed is disconnected" in its note; an INVALID status
+    with the connection and its own reason, never the prefix. "never connected" (a client whose transport hasn't
+    reported, as here before on_connect) isn't labelled: every transport reports connected before a line can flow.
+    Reconnecting removes it everywhere. A LIVE status served with the connection and re-judged past a limit at serving
+    time gets the prefix back, so its note says the feed is disconnected too."""
     c = client(cfg=PROD)
+    assert c.connection["state"] == "never connected"
     _, now = _feed_sp(c, 400)
-    assert c.family_status(SP, "book", now, now * MS)["state"] == "LIVE" and "connection" not in c.family_status(SP, "book", now, now * MS)
+    live_st = c.family_status(SP, "book", now, now * MS)
+    assert live_st["state"] == "LIVE" and "connection" not in live_st
+    for st in (c.family_status(SP, "owner_pos", now, now * MS), c.family_status("ZZZ", "book", now, now * MS)):
+        assert st["state"] == "INVALID" and "connection" not in st and st["loading"] is True, st
     c.on_disconnect("relay closed the socket", now)
     t1 = now + 1_000
     for fam in ("book", "triggers", "depth", "bands", "flow"):
         st = c.family_status(SP, fam, t1, t1 * MS)
         assert st["state"] == "LIVE" and st["connection"] == "disconnected" and st["reason"] is None, (fam, st)
+    absent = c.family_status("ZZZ", "book", t1, t1 * MS)
+    assert absent == {"state": "INVALID", "reason": "no data for this market from this source yet", "loading": True,
+                      "connection": "disconnected"}
+    opos = c.family_status(SP, "owner_pos", t1, t1 * MS)
+    assert opos["state"] == "INVALID" and opos["connection"] == "disconnected" and opos["loading"] is True
+    assert opos["reason"] == "no owner position stream yet"                 # never the "disconnected:" prefix on INVALID
     t2 = now + 35_000
     st = c.family_status(SP, "book", t2, t2 * MS)
-    assert st["state"] == "STALE" and st["connection"] == "disconnected"
+    assert st["state"] == "STALE" and st["connection"] == "disconnected" and "silent_ms" not in st
     assert st["reason"].startswith("disconnected: the feed connection is disconnected (relay closed the socket); the node feed's delay is")
     v = panels.market_view(c, SP, OPTS, t2, t2 * MS)
     assert v["ladder"].get("available") is not False and v["ladder"]["bids"] and v["ladder"]["freshness"] == "STALE"
@@ -674,4 +732,351 @@ def test_a_dropped_connection_is_named_on_every_family():
     c.on_connect(t2 + 1_000)
     st = c.family_status(SP, "book", t2 + 1_000, (t2 + 1_000) * MS)
     assert "connection" not in st and st["state"] == "STALE" and not st["reason"].startswith("disconnected:")
-    assert panels.market_view(c, SP, OPTS, t2 + 1_000, (t2 + 1_000) * MS)["ladder"]["as_of_note"].endswith(" s behind")
+    # connected again with nothing arriving for 36 s: the connection's words give way to the feed's silence
+    assert st["reason"].startswith("feed silent:") and abs(st["silent_ms"] - 36_000) <= 100
+    note = panels.market_view(c, SP, OPTS, t2 + 1_000, (t2 + 1_000) * MS)["ladder"]["as_of_note"]
+    assert " s behind; the feed has been silent for 36.0 s" in note and "disconnected" not in note, note
+    assert "connection" not in c.family_status("ZZZ", "book", t2 + 1_000, (t2 + 1_000) * MS)
+    # the served copy (lane point i): a LIVE status carrying the connection, re-judged past the stale limit
+    served = aged_status(dict(live_st, connection="disconnected"), 35_000)
+    assert served["state"] == "STALE" and served["connection"] == "disconnected"
+    assert served["reason"].startswith("disconnected: the feed connection is disconnected; the node feed's delay is")
+    assert served["reason"].endswith(", by the time this was served")
+    assert panels.as_of_note("book", served).endswith("; the feed is disconnected")
+    plain = aged_status(live_st, 35_000)
+    assert plain["state"] == "STALE" and not plain["reason"].startswith("disconnected:") and plain["reason"].endswith(", by the time this was served")
+
+
+# --- B.1: a silent feed -----------------------------------------------------------------------------------------------------------
+
+def test_a_silent_feed_is_said_as_silent_not_as_a_node_behind():
+    """The recorded SP500 feed at 400 ms, then nothing (the connection stays connected): LIVE without silent_ms at 9, 10.5
+    and 12 s (the 5 s average is 9.9 s at 12 s; a LIVE family never carries silent_ms), BEHIND with silent_ms at 13 s and
+    a reason beginning "feed silent:", STALE at 35 s; the delay block says the same; the ladder's note ends with the
+    silence; a heartbeat changes the clause to lines still arriving and sets the connection block's last_line_age_ms;
+    the relay's waiting sentence names the publisher; a drop takes the connection's words instead. The claim and the
+    silence never coexist (the hold ends at the threshold), and the threshold scales with the watermark interval."""
+    c = client(cfg=PROD)
+    c.on_connect(0)
+    _, now = _feed_sp(c, 400)
+    mf = c.markets[SP]
+    assert mf.wm_hist[-1][0] == now * MS                                 # the recording ends on a watermark
+    assert c._silence_threshold_ms() == 10_000
+    for dt in (9_000, 10_500, 12_000):
+        st = c.family_status(SP, "book", now + dt, (now + dt) * MS)
+        assert st["state"] == "LIVE" and "silent_ms" not in st and st["reason"] is None, (dt, st)
+    t = now + 13_000
+    st = c.family_status(SP, "book", t, t * MS)
+    assert st["state"] == "BEHIND" and abs(st["silent_ms"] - 13_000) <= 100 and st["catching_up"] is False
+    assert st["reason"].startswith("feed silent: no watermark from the node feed for 13.") and "while the connection is up (" in st["reason"]
+    assert "no line of any kind has arrived either, the last one 13.0 s ago" in st["reason"]
+    assert f"the node feed's delay is {st['delay_ms'] / 1000:.1f} s (5 s average; delayed above 10 s)" in st["reason"]
+    assert st["reason"].endswith("the feed's producer or its relay may have stopped sending; it recovers by itself when lines resume")
+    assert "catching_up_hold_ms" not in st and "connection" not in st
+    t = now + 35_000
+    st = c.family_status(SP, "book", t, t * MS)
+    assert st["state"] == "STALE" and abs(st["silent_ms"] - 35_000) <= 100 and "stale above 30 s" in st["reason"]
+    d = panels.node_delay(c, SP, t * MS)
+    assert d["available"] is True and d["state"] == "STALE" and d["silent_ms"] == st["silent_ms"] and d["reason"] == st["reason"]
+    assert d["last_watermark_age_ms"] == st["silent_ms"] and d["catching_up"] is False
+    v = panels.market_view(c, SP, OPTS, t, t * MS)
+    note = v["ladder"]["as_of_note"]
+    assert note.startswith("as of the node's book at ") and f"{st['delay_ms'] / 1000:.1f} s behind; the feed has been silent for {st['silent_ms'] / 1000:.1f} s" in note
+    assert note.endswith(f"; the feed has been silent for {st['silent_ms'] / 1000:.1f} s")
+    check_late(v["ladder"], v["families"]["book"], "book")
+    assert v["connection"]["state"] == "connected" and v["connection"]["last_line_age_ms"] == 35_000
+    # a session heartbeat: a line of some kind arrives, the node's data still doesn't
+    t = now + 36_000
+    c.on_line({"v": 2, "control": "heartbeat", "epoch": c.epoch, "session": c.session, "pub_ms": t - 30}, t, t * MS)
+    st = c.family_status(SP, "book", t, t * MS)
+    assert "(lines still arrive, the last 0.0 s ago, so the connection is up and the node's data isn't flowing)" in st["reason"]
+    assert abs(st["silent_ms"] - 36_000) <= 100
+    assert panels.connection_block(c, None, t * MS)["last_line_age_ms"] == 0
+    assert panels.connection_block(c, None, (t + 1_000) * MS)["last_line_age_ms"] == 1_000
+    assert panels.market_view(c, SP, OPTS, t + 1_000, (t + 1_000) * MS)["connection"]["last_line_age_ms"] == 1_000
+    c.connection["reason"] = WAITING_REASON                             # the relay says it waits for its publisher
+    st = c.family_status(SP, "book", t + 1_000, (t + 1_000) * MS)
+    assert "while the connection is up (the relay reports it is waiting for its publisher); " in st["reason"]
+    c.on_disconnect("relay closed the socket", t + 1_000)
+    st = c.family_status(SP, "book", t + 2_000, (t + 2_000) * MS)
+    assert "silent_ms" not in st and st["connection"] == "disconnected" and st["reason"].startswith("disconnected:")
+    assert "silent_ms" not in panels.node_delay(c, SP, (t + 2_000) * MS)
+    # the threshold scales with the producer's watermark interval: a 13 s silence under a 4 s interval isn't silence
+    c.on_connect(t + 2_000)
+    c.limits["watermark_interval_ms"] = 4_000
+    assert c._silence_threshold_ms() == 16_000
+    st = c.family_status(SP, "book", now + 13_000, (now + 13_000) * MS)
+    assert st["state"] == "BEHIND" and "silent_ms" not in st and st["reason"].startswith("the node feed's delay is")
+    st = c.family_status(SP, "book", now + 17_000, (now + 17_000) * MS)
+    assert "silent_ms" in st and st["reason"].startswith("feed silent:")
+    # precedence with the hold: a burst that ends at t, read at t + 8 s and t + 12 s
+    c2 = client(cfg=PROD)
+    c2.on_connect(0)
+    c2._market("X").wm_hist.extend([(0, 177_000), (1_000 * MS, 120_000), (2_000 * MS, 72_000)])
+    assert panels.node_delay(c2, "X", 2_100 * MS)["catching_up"] is True
+    d8 = panels.node_delay(c2, "X", 10_000 * MS)
+    assert d8["catching_up"] is True and "silent_ms" not in d8 and 0 <= d8["catching_up_hold_ms"] <= 2_000, d8
+    d12 = panels.node_delay(c2, "X", 14_000 * MS)
+    assert d12["catching_up"] is False and d12["silent_ms"] == 12_000 and "catching_up_hold_ms" not in d12
+    assert d12["reason"].startswith("feed silent: no watermark from the node feed for 12.0 s")
+
+
+# --- B.2: the loading flag --------------------------------------------------------------------------------------------------------
+
+def _fresh(connected=True):
+    """A client with the recording's hello alone: every family awaits its first snapshot."""
+    h, msgs = read_recording(XYZ)
+    ms = by_market(msgs, SP)
+    start = ms[0][1]["block_time_ms"]
+    c = client(cfg=PROD)
+    if connected:
+        c.on_connect(start)
+    c.on_line(dict(hello_from(h), pub_ms=start + 300), start, start * MS)
+    return c, ms, start
+
+
+def test_an_awaited_snapshot_reads_loading_and_a_fault_does_not():
+    """The first frame (the hello alone): every INVALID family carries loading, the absent market too, the market view
+    and every withheld block carry loading and name the family with that word ("book loading: no snapshot yet"), the
+    Flow Deck, taker-flow and wallet builders likewise, and the delay block reads waiting with loading, then measuring
+    without it after the swap. A gap, a crossed book and a snapshot that never completed read INVALID without the flag
+    and the blocks say "book INVALID: ..."; a restart from a snapshot (a view switch, a reconnect without a resume) and a
+    snapshot interrupted by a disconnect keep it."""
+    c, ms, start = _fresh()
+    t = start + 1
+    st = c.family_status(SP, "book", t, t * MS)
+    assert st["state"] == "INVALID" and st["reason"] == "no snapshot yet" and st["loading"] is True and "connection" not in st
+    fl = c.family_status(SP, "flow", t, t * MS)
+    assert fl["state"] == "INVALID" and fl["reason"] == "no watermark yet" and fl["loading"] is True
+    assert c.family_status("ZZZ", "book", t, t * MS) == {"state": "INVALID", "reason": "no data for this market from this source yet", "loading": True}
+    v = panels.market_view(c, "ZZZ", OPTS, t, t * MS)
+    assert v["available"] is False and v["loading"] is True and v["reason"] == "no data for this market from this source yet"
+    v = panels.market_view(c, SP, OPTS, t, t * MS)
+    assert "available" not in v and v["book"] == {"valid": False, "reason": "book loading: no snapshot yet", "crossed": None, "book_time_ms": None}
+    for key, name in (("ladder", "book"), ("walls", "book"), ("thinning", "book"), ("history", "book"), ("stops", "triggers"),
+                      ("tape", "node fills"), ("flow_map", "node fills")):
+        blk = v[key]
+        assert blk["available"] is False and blk["loading"] is True and blk["reason"].startswith(f"{name} loading: "), (key, blk)
+    assert v["ladder"]["reason"] == "book loading: no snapshot yet" and v["stops"]["reason"] == "triggers loading: no snapshot yet"
+    assert v["tape"]["reason"] == v["flow_map"]["reason"] == "node fills loading: no watermark yet"
+    for res in (panels.deck_buckets(c, SP, start - 1_000, start, t, t * MS), panels.taker_flow(c, SP, "1m", [start], t, t * MS),
+                panels.wallet_buckets(c, SP, [], start - 1_000, start, t, t * MS)):
+        assert res["available"] is False and res["loading"] is True and res["reason"] == "node fills loading: no watermark yet", res
+    for res in (panels.deck_buckets(c, "ZZZ", start - 1_000, start, t, t * MS), panels.wallet_buckets(c, "ZZZ", [], start - 1_000, start, t, t * MS)):
+        assert res["available"] is False and res["loading"] is True and res["reason"] == "no node feed for this market", res
+    assert panels.taker_flow(c, "ZZZ", "1m", [start], t, t * MS)["loading"] is True
+    d = v["delay"]
+    assert d["available"] is False and d["loading"] is True and d["reason"] == "waiting for the first watermark from this source" and "measuring" not in d
+    # the swap: the book snapshot alone makes the book valid; the delay block measures, without the flag
+    t0 = ms[0][0]
+    for m in [m for _, m in ms if m["kind"] == "book_snapshot" and m["seq"] <= 2]:
+        c.on_line(dict(m, pub_ms=m["block_time_ms"] + 300), t0, t0 * MS)
+    d = panels.node_delay(c, SP, (t0 + 1_000) * MS)
+    assert d["available"] is False and d["measuring"] is True and "loading" not in d
+    st = c.family_status(SP, "book", t0 + 1_000, (t0 + 1_000) * MS)
+    assert st["state"] == "STALE" and st["measuring"] is True and "loading" not in st
+    v = panels.market_view(c, SP, OPTS, t0 + 1_000, (t0 + 1_000) * MS)
+    assert v["ladder"]["bids"] and "loading" not in v["ladder"] and v["stops"]["reason"] == "triggers loading: no snapshot yet"
+    # a gap: the depth line (seq 4 after seq 2) invalidates the market; nothing reads loading after it
+    late = t0 + 2_001
+    c.on_line(next(m for _, m in ms if m["kind"] == "depth"), late, late * MS)
+    assert c.markets[SP].invalidations == 1
+    st = c.family_status(SP, "book", late, late * MS)
+    assert st["state"] == "INVALID" and "loading" not in st and "gap" in st["reason"]
+    v = panels.market_view(c, SP, OPTS, late, late * MS)
+    assert v["ladder"]["reason"].startswith("book INVALID: ") and "loading" not in v["ladder"] and "loading" not in v["stops"]
+    assert v["stops"]["reason"].startswith("triggers INVALID: ")
+    d = panels.node_delay(c, SP, (late + 3_000) * MS)
+    assert d["available"] is False and d["reason"] == "no timed watermark from this source since the last gap" and "loading" not in d
+    # a view switch to full data restarts from a snapshot: loading again, with the switch's reason
+    c.on_line({"v": 2, "control": "view", "epoch": c.epoch, "session": c.session, "pub_ms": late, "market": SP, "view": "full",
+               "next_seq": 100, "oldest_seq": 1, "start_seq": 100}, late, late * MS)
+    for fam in ("book", "triggers", "depth", "bands"):
+        st = c.family_status(SP, fam, late, late * MS)
+        assert st["state"] == "INVALID" and st["loading"] is True and st["reason"] == "switched to full data: restarting from a snapshot", (fam, st)
+    assert panels.market_view(c, SP, OPTS, late, late * MS)["ladder"]["reason"] == "book loading: switched to full data: restarting from a snapshot"
+    # a reconnect without a resume: the same
+    h = read_recording(XYZ)[0]
+    hello = dict(hello_from(h), pub_ms=late + 300)
+    hello["markets"] = {m: {"start_seq": 500, "snapshot": "in_stream"} for m in hello["markets"]}
+    c.on_line(hello, late, late * MS)
+    st = c.family_status(SP, "book", late, late * MS)
+    assert st["state"] == "INVALID" and st["loading"] is True and st["reason"] == "reconnected without a resume (in_stream)"
+    # a crossed book is a fault
+    c2 = client(cfg=PROD)
+    _, now = _feed_sp(c2, 400)
+    mf2 = c2.markets[SP]
+    assert c2.family_status(SP, "book", now, now * MS)["state"] == "LIVE"
+    mf2.crossed = {"since_seq": 7, "best_bid": Decimal("101"), "best_ask": Decimal("100"), "since_block_time_ms": now}
+    st = c2.family_status(SP, "book", now, now * MS)
+    assert st["state"] == "INVALID" and "loading" not in st and st["reason"].startswith("book crossed since seq 7")
+    lad = panels.market_view(c2, SP, OPTS, now, now * MS)["ladder"]
+    assert lad["reason"].startswith("book INVALID: book crossed since seq 7") and "loading" not in lad
+    # a snapshot that never completes in time is a fault; one interrupted by a disconnect keeps the flag it had
+    c3, ms3, start3 = _fresh()
+    first = next(m for _, m in ms3 if m["kind"] == "book_snapshot" and m["seq"] == 1)
+    c3.on_line(dict(first, pub_ms=first["block_time_ms"] + 300), start3, start3 * MS)
+    assert c3.markets[SP].assembly is not None
+    c3.check_deadlines((start3 + c3.cfg["snapshot_timeout_ms"] + 1) * MS)
+    st = c3.family_status(SP, "book", start3 + 11_000, (start3 + 11_000) * MS)
+    assert st["state"] == "INVALID" and "loading" not in st and st["reason"].startswith("incomplete snapshot discarded: not complete within")
+    assert panels.market_view(c3, SP, OPTS, start3 + 11_000, (start3 + 11_000) * MS)["ladder"]["reason"].startswith("book INVALID: incomplete snapshot")
+    c4, ms4, start4 = _fresh()
+    c4.on_line(dict(first, pub_ms=first["block_time_ms"] + 300), start4, start4 * MS)
+    c4.on_disconnect("relay closed the socket", start4 + 1)
+    st = c4.family_status(SP, "book", start4 + 2, (start4 + 2) * MS)
+    assert st["state"] == "INVALID" and st["loading"] is True and st["connection"] == "disconnected"
+    assert st["reason"] == "incomplete snapshot discarded: connection closed (relay closed the socket)"
+
+
+def test_the_pending_view_switch_reads_loading_and_the_connection_rule_decides():
+    """A market the relay sends as executions only: while the plugin wants it in full and the relay has yet to follow
+    the families read loading with the pending sentence and the blocks "book loading: ..."; while another tab holds the
+    view it is INVALID. The connection rule: nothing reads loading while the relay is stopped (or refused, full, not
+    configured); a disconnected feed reads loading with the connection named; "never connected" loading without it;
+    idle reads loading only while a node panel is on screen, when the market view's reason is the resuming sentence."""
+    c, ms, start = _fresh()
+    t = start + 1
+    mf = c._market("ETH")
+    c.views["ETH"] = "execs"
+    c._full_data_lost(mf, EXECS_ONLY_REASON)
+    pending = {"full_market": "ETH", "full_by_click": True, "tabs": {"count": 1, "markets": ["ETH"], "on_full": 0}}
+    fams = panels.families(c, "ETH", t, t * MS, demand=pending)
+    want = "executions only: switching the relay's full view to ETH (a few seconds)"
+    for fam in ("book", "triggers", "depth", "bands"):
+        assert fams[fam]["state"] == "INVALID" and fams[fam]["loading"] is True and fams[fam]["reason"] == want, fam
+    v = panels.market_view(c, "ETH", OPTS, t, t * MS, demand=pending)
+    assert v["ladder"]["reason"] == "book loading: " + want and v["ladder"]["loading"] is True
+    assert v["stops"]["reason"] == "triggers loading: " + want and v["stops"]["loading"] is True
+    held = {"full_market": "BTC", "tabs": {"count": 2, "markets": ["BTC", "ETH"], "on_full": 1}}
+    fams = panels.families(c, "ETH", t, t * MS, demand=held)
+    assert fams["book"]["state"] == "INVALID" and "loading" not in fams["book"] and "another dashboard tab" in fams["book"]["reason"]
+    v = panels.market_view(c, "ETH", OPTS, t, t * MS, demand=held)
+    assert v["ladder"]["reason"].startswith("book INVALID: ") and "loading" not in v["ladder"]
+    # the connection rule, on the fresh SP500 families, the absent market, the view, the delay block and the pending switch
+    def flags(demand=None):
+        fs = c.family_status(SP, "book", t, t * MS, demand)
+        absent = c.family_status("ZZZ", "book", t, t * MS, demand)
+        view = panels.market_view(c, "ZZZ", OPTS, t, t * MS, demand)
+        d = panels.node_delay(c, SP, t * MS, demand)
+        pend = panels.families(c, "ETH", t, t * MS, demand=pending)["book"]
+        return fs, absent, view, d, pend
+    for state in ("stopped", "refused", "full", "not configured"):
+        c.connection = {"state": state, "since_wall_ms": 0, "reason": "the relay says so"}
+        fs, absent, view, d, pend = flags()
+        assert all("loading" not in x for x in (fs, absent, view, d, pend)), (state, fs, absent, view, d, pend)
+        assert fs["connection"] == absent["connection"] == state and view["reason"] == "the relay says so"
+    c.connection = {"state": "disconnected", "since_wall_ms": 0, "reason": "relay closed the socket"}
+    fs, absent, view, d, pend = flags()
+    assert all(x.get("loading") is True for x in (fs, absent, view, d, pend))
+    assert fs["connection"] == absent["connection"] == pend["connection"] == "disconnected" and view["reason"] == "relay closed the socket"
+    assert not fs["reason"].startswith("disconnected:")
+    c.connection = {"state": "never connected", "since_wall_ms": None, "reason": None}
+    fs, absent, view, d, pend = flags()
+    assert all(x.get("loading") is True for x in (fs, absent, view, d, pend)) and all("connection" not in x for x in (fs, absent, pend))
+    c.connection = {"state": "idle", "since_wall_ms": 0, "reason": IDLE_REASON}
+    for demand in (None, {"panel_on_screen": False}):
+        fs, absent, view, d, pend = flags(demand)
+        assert all("loading" not in x for x in (fs, absent, view, d, pend)), (demand, fs, absent, view, d, pend)
+        assert view["reason"] == IDLE_REASON and view["connection"]["reason"] == IDLE_REASON and fs["connection"] == "idle"
+    pending_on_screen = dict(pending, panel_on_screen=True)
+    fs = c.family_status(SP, "book", t, t * MS, {"panel_on_screen": True})
+    absent = c.family_status("ZZZ", "book", t, t * MS, {"panel_on_screen": True})
+    view = panels.market_view(c, "ZZZ", OPTS, t, t * MS, {"panel_on_screen": True})
+    d = panels.node_delay(c, SP, t * MS, {"panel_on_screen": True})
+    pend = panels.families(c, "ETH", t, t * MS, demand=pending_on_screen)["book"]
+    assert all(x.get("loading") is True for x in (fs, absent, view, d, pend))
+    assert view["reason"] == RESUMING_REASON and view["connection"] == {"state": "idle", "since_wall_ms": 0, "reason": RESUMING_REASON,
+                                                                        "last_line_age_ms": view["connection"]["last_line_age_ms"]}
+    # the Flow Deck builders have no demand: under idle they read the market as having no node feed, without the flag
+    res = panels.deck_buckets(c, "ZZZ", start - 1_000, start, t, t * MS)
+    assert res["available"] is False and "loading" not in res and res["reason"] == "no node feed for this market"
+
+
+# --- B.3: the start sequence (C10) ------------------------------------------------------------------------------------------------
+
+def _word(st):
+    if st.get("loading"):
+        return "loading"
+    if st.get("measuring"):
+        return "measuring"
+    if st.get("catching_up"):
+        return "catching up"
+    return "delayed" if st["state"] in ("BEHIND", "STALE") else st["state"]
+
+
+def test_the_start_sequence_never_goes_backwards_past_one_refinement():
+    """The book's words from the hello on, a status after every line (the tab's chip through contract H): "loading"
+    first; "LIVE" only as the last word; neither "loading" nor "measuring" after a late word or LIVE; after the first
+    "catching up" at most one further change within {catching up, delayed}; the 72.4 s plateau never ends LIVE; the
+    healthy start ends LIVE. The delay block reads waiting with loading, then measuring without it, then a figure."""
+    for offset, final in ((72_400, "delayed"), (400, "LIVE")):
+        c, ms, start = _fresh()
+        words = [_word(c.family_status(SP, "book", start + offset, (start + offset) * MS))]
+        blocks = []
+        for _, m in ms:
+            now = m["block_time_ms"] + offset
+            c.on_line(dict(m, pub_ms=m["block_time_ms"] + 300), now, now * MS)
+            words.append(_word(c.family_status(SP, "book", now, now * MS)))
+            d = panels.node_delay(c, SP, now * MS)
+            kind = ("loading" if d.get("loading") else "measuring" if d.get("measuring") else "waiting" if d["available"] is False else "figure")
+            assert ("loading" in d) is (kind == "loading") and ("measuring" in d) is (kind == "measuring"), d
+            blocks.append(kind)
+        folded = [w for i, w in enumerate(words) if i == 0 or words[i - 1] != w]
+        assert folded[0] == "loading", folded
+        assert "LIVE" not in folded[:-1], folded
+        late_at = next((i for i, w in enumerate(folded) if w in ("catching up", "delayed", "LIVE")), len(folded))
+        assert "loading" not in folded[late_at:] and "measuring" not in folded[late_at:], folded
+        if "catching up" in folded:
+            tail = folded[folded.index("catching up") + 1:]
+            assert len([w for w in tail if w != "LIVE"]) <= 1 and set(tail) <= {"catching up", "delayed", "LIVE"}, folded
+        assert folded[-1] == final, (offset, folded)
+        kinds = [k for i, k in enumerate(blocks) if i == 0 or blocks[i - 1] != k]
+        assert kinds == ["loading", "measuring", "figure"], kinds
+
+
+# --- B.4: the resuming reason and the connection block ------------------------------------------------------------------------------
+
+def test_the_paused_feed_says_resuming_while_a_node_panel_is_on_screen(surfaces):
+    """connection_block: the idle reason becomes the resuming sentence when the demand says a node panel is on screen
+    (the state word stays idle), the paused sentence otherwise, and it claims no duration; last_line_age_ms is null
+    before any line and the time since the last one after; the manager's status serves the block."""
+    c = client(cfg=PROD)
+    c.connection = {"state": "idle", "since_wall_ms": 0, "reason": IDLE_REASON}
+    on = panels.connection_block(c, {"panel_on_screen": True}, 5 * MS)
+    assert on == {"state": "idle", "since_wall_ms": 0, "reason": RESUMING_REASON, "last_line_age_ms": None}
+    for demand in (None, {"panel_on_screen": False}, {}):
+        assert panels.connection_block(c, demand, 5 * MS)["reason"] == IDLE_REASON
+    assert "60 s" not in IDLE_REASON and "for 60" not in IDLE_REASON and "node panel is on screen" in IDLE_REASON
+    assert RESUMING_REASON.startswith("resuming node data: a node panel is on screen again")
+    plugin = surfaces([SP])
+    plugin.desk.collector = {"state": "connected", "note": "offline recorded feed"}
+    c = plugin.attach(client(cfg=PROD))
+    assert panels.connection_block(c, None, 5 * MS)["last_line_age_ms"] is None
+    _, now = _feed_sp(c, 400)
+    x = (now + 2_500) * MS
+    assert panels.connection_block(c, None, x)["last_line_age_ms"] == round((x - c.last_line_mono_ns) / 1e6) == 2_500
+    block = plugin.mgr.status()["live"]["connection"]
+    assert set(block) >= {"state", "since_wall_ms", "reason", "last_line_age_ms"} and block["state"] == "never connected"
+    assert block["last_line_age_ms"] == 0                              # the test's stamps run ahead of the process clock: clamped
+    v = plugin.read(SP, now)
+    assert v["connection"]["last_line_age_ms"] == 0 and v["connection"]["state"] == "never connected"
+
+
+# --- B.5: every delay block carries its limits (lane point v) ---------------------------------------------------------------------
+
+def test_every_delay_block_but_the_replay_stub_carries_its_limits():
+    c, ms, start = _fresh()
+    blocks = [c.delay(SP, start * MS), panels.node_delay(c, SP, start * MS), panels.node_delay(c, "ZZZ", start * MS)]
+    for _, m in ms[:12]:
+        now = m["block_time_ms"] + 400
+        c.on_line(dict(m, pub_ms=m["block_time_ms"] + 300), now, now * MS)
+        blocks += [c.delay(SP, now * MS), panels.node_delay(c, SP, now * MS)]
+    c.on_line(next(m for _, m in ms if m["kind"] == "depth"), now + 10_000, (now + 10_000) * MS)   # a gap
+    blocks += [c.delay(SP, (now + 15_000) * MS), panels.node_delay(c, SP, (now + 15_000) * MS)]
+    assert len(blocks) > 20 and {b.get("available") for b in blocks if "available" in b} == {True, False}
+    for b in blocks:
+        for k in ("window_ms", "delayed_after_ms", "stale_after_ms"):
+            assert isinstance(b[k], int) and not isinstance(b[k], bool), (k, b)
+    rep = client(cfg=PROD, mode="REPLAY")
+    assert panels.node_delay(rep, SP, start * MS) == {"available": False, "reason": "a replay runs on its own clock: no live delay"}

@@ -140,8 +140,11 @@ def test_a_single_tab_changing_market_is_followed_within_the_short_interval_and_
             view = reason_of(c, "HYPE", d, clock)
             for fam in ("book", "triggers", "depth", "bands"):
                 assert view["families"][fam]["state"] == "INVALID" and view["families"][fam]["reason"] == pending, fam
-            assert view["ladder"]["reason"] == "book INVALID: " + pending
-            assert view["stops"]["reason"] == "triggers INVALID: " + pending
+            # the plugin wants HYPE in full and the relay has yet to follow: a snapshot is expected, so the pending
+            # switch reads loading, not a fault (1.1.0)
+            assert view["ladder"]["reason"] == "book loading: " + pending and view["ladder"]["loading"] is True
+            assert view["stops"]["reason"] == "triggers loading: " + pending and view["stops"]["loading"] is True
+            assert all(view["families"][fam]["loading"] is True for fam in ("book", "triggers", "depth", "bands"))
             assert "another dashboard tab" not in json.dumps(view) and "close the other tab" not in json.dumps(view)
             assert d.status(clock())["tabs"] == {"count": 1, "markets": ["HYPE"], "on_full": 1}
             assert d.status(clock())["full_by_click"] is True
@@ -550,7 +553,8 @@ def test_executions_only_names_the_market_held_in_full_and_says_what_to_do():
     view = panels.market_view(c, "HYPE", OPTS, 1, 1_000_000, demand=d.status(2.0))
     for fam in ("book", "triggers", "depth", "bands"):
         assert view["families"][fam]["reason"] == pending, fam
-    assert view["ladder"]["reason"] == "book INVALID: " + pending and "another dashboard tab" not in json.dumps(view)
+    assert view["ladder"]["reason"] == "book loading: " + pending and "another dashboard tab" not in json.dumps(view)
+    assert view["families"]["book"]["loading"] is True and view["ladder"]["loading"] is True
     # Without a demand to go by (a view built outside the manager), the wording names the market the relay sends in
     # full and offers the view, and speaks of no other tab.
     plain = panels.market_view(c, "HYPE", OPTS, 1, 1_000_000)["families"]["book"]["reason"]

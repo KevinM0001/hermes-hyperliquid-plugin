@@ -666,7 +666,22 @@ def node_status(snap: dict, args: dict, rt=None) -> dict:
                                       "replays what it buffered after a connection, so the node's time advances faster than the "
                                       "clock; the family is loading, not lagging, and its note reads 'catching up: ... behind and "
                                       "falling' instead of 'as of ... behind'; it sits only beside a BEHIND or STALE state, never "
-                                      "beside LIVE (UNKNOWN is reserved)",
+                                      "beside LIVE (UNKNOWN is reserved); the rate test passes while the latest timed watermark "
+                                      "is under 5 s old; once true the claim is held 10 s past the last pass of that test while "
+                                      "the average stays above the delayed limit and the feed keeps sending (catching_up_hold_ms "
+                                      "says how much of the hold is left; a reader drops the claim when the status is older "
+                                      "than that)",
+                       "catching_up_hold_ms": "beside catching_up true: the milliseconds the claim is still held from the moment "
+                                              "the status was judged; a reader holding the status drops the claim once it is "
+                                              "older than this",
+                       "silent_ms": "the time since the market's last timed watermark when the connection is up and it exceeds "
+                                    "the silence threshold (the delayed limit, or four watermark intervals): the feed went quiet "
+                                    "(the reason begins 'feed silent:'), which is not the node running behind",
+                       "loading": "beside INVALID: the family's snapshot is expected while the connection is expected to deliver "
+                                  "one (nothing arrived yet, a restart from a snapshot after a view switch or a reconnect, or the "
+                                  "relay's full view switching to this market); not a fault; absent after a gap, a crossed book, "
+                                  "malformed data or a snapshot that never completed, while the relay is refused, stopped, full "
+                                  "or not configured, and while the feed is paused with no node panel on screen",
                        "BEHIND": "delayed: the node feed's 5 s average delay is above the delayed limit; the data is "
                                  "served with this label and its delay, as of its block time, never as current",
                        "STALE": "the node feed's 5 s average delay is above the stale limit (heartbeats don't count), or no "
@@ -678,8 +693,8 @@ def node_status(snap: dict, args: dict, rt=None) -> dict:
                                     "delay isn't measured yet; nothing is withheld",
                        "clock_skew_ms": "the amount this machine's clock read behind the producer's stamps (worst over 10 s), "
                                         "counted into delay_ms as a lower bound; null when none",
-                       "connection": "the feed connection's state, present on a family's status only while it isn't connected; "
-                                     "a BEHIND or STALE reason then begins 'disconnected:'",
+                       "connection": "the feed connection's state, present on every status of a market while the feed connection "
+                                     "isn't connected (INVALID included); a BEHIND or STALE reason then begins 'disconnected:'",
                        "INVALID": "not recovered since a gap, new session or incomplete snapshot; the data is withheld",
                        "REPLAY": "a recording, never current"},
             "rule": ("a late family labels, it doesn't withhold: BEHIND and STALE data is served with "

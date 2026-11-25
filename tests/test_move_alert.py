@@ -575,7 +575,7 @@ def test_serving_time_withholds_the_measurement_and_keeps_the_alert():
 
 def test_schema_defines_the_move_alert():
     s = schema.load()
-    assert s["version"] == "1.5.0"
+    assert s["version"] == "1.6.0"
     m = s["alerts"]["move"]
     assert {"formula", "threshold", "units", "inputs", "side_convention", "window", "reset_rule", "completeness_rule",
             "event", "state", "evidence", "config"} <= set(m)

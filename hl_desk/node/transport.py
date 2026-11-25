@@ -34,8 +34,12 @@ LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 MIN_SWITCH_INTERVAL_S = 15.0
 USER_SWITCH_INTERVAL_S = 2.5
 DEMAND_CHECK_S = 0.25
-IDLE_REASON = ("node data paused: no node panel has been on screen for 60 s and nothing else needs it; it resumes from "
-               "a fresh snapshot when a node panel is shown again")
+IDLE_REASON = ("node data paused: no node panel is on screen and nothing else needs it; it resumes from a fresh snapshot "
+               "when one is shown")
+# The idle state's reason while a node panel is on screen again (the demand says so at the build): the feed connects
+# within a second; the state word stays idle (panels.connection_block).
+RESUMING_REASON = ("resuming node data: a node panel is on screen again; the feed connects now and starts from a fresh "
+                   "snapshot")
 # What the relay's refusals and closes mean, in the words the node panels show (the relay's own message is preferred).
 REFUSALS = {
     "stopped": "The node-data relay is switched off by its operator. Public data keeps working.",

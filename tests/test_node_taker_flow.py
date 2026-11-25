@@ -299,7 +299,8 @@ def test_withheld_while_the_flow_family_is_not_usable_and_the_fills_pruned_reaso
     f.hello()
     tf = panels.taker_flow(c, SP, "1m", [T0], T0, T0 * 10 ** 6)
     assert tf == {"stream": "node fills", "interval": "1m", "bucket_s": 60, "available": False,
-                  "reason": "node fills INVALID: no watermark yet", "provenance": tf["provenance"], "freshness": tf["freshness"]}
+                  "reason": "node fills loading: no watermark yet", "provenance": tf["provenance"], "freshness": tf["freshness"],
+                  "loading": True}          # the first watermark is expected: loading, not a fault (1.1.0)
     assert tf["freshness"]["family"] == "flow" and tf["provenance"]["mode"] == "LIVE"
     none = panels.taker_flow(c, "BTC", "1m", [T0], T0, T0 * 10 ** 6)
     assert none["available"] is False and none["reason"] == "no node data for this market from this source yet"

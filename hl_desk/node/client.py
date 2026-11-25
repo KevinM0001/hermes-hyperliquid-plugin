@@ -1,7 +1,12 @@
 """The protocol v2 client state machine (PROTOCOL.md section 6 client rules, 8 freshness, 9 replay).
 
 Section 8 freshness: a late family labels, it doesn't withhold; clock skew is a label and a correction of the delay
-(release 1.1.0), never a reason to withhold; UNKNOWN is reserved and no longer produced.
+(release 1.1.0), never a reason to withhold; UNKNOWN is reserved and no longer produced. The catching-up claim is held
+on the history's owner for CATCHUP_HOLD_MS past the last pass of its rate test, so a bursty drain reads one word, and is
+served with its remainder (catching_up_hold_ms). A connected feed that stops sending watermarks past the silence
+threshold is labelled silent (silent_ms, a reason beginning "feed silent:"), apart from a node that is behind. An
+INVALID family whose snapshot is expected on this connection carries loading (nothing arrived yet, a restart from a
+snapshot), never after a fault.
 
 State is partitioned by (source, mode, epoch, session, replay_session, market) and, within a market, by
 family. One FeedClient serves one input stream: one source in one mode (LIVE from a socket or relay,
@@ -39,7 +44,13 @@ def delay_state(delay_ms, limits: dict) -> tuple[str, str | None]:
                           f"{limits['delayed_after_ms'] / 1000:g} s)")
     return "LIVE", None
 
-CATCHUP_QUIET_MS = 2_000       # the catch-up claim ends once no timed watermark has arrived for 2 s
+CATCHUP_QUIET_MS = 5_000       # the rate test fails once no timed watermark has arrived for 5 s (a bursty drain pauses
+                               # more than 2 s between bursts)
+# Once the rate test passes the claim is held this long past the last pass while the average stays above the delayed
+# limit and the market's last watermark is within the silence threshold; one-sided (catching up never waits, "delayed"
+# can't return inside the hold); kept on the history's owner (MarketFeed, PosStream) and cleared with the history; served
+# as the remainder (catching_up_hold_ms) so a reader drops the claim on the status's own age.
+CATCHUP_HOLD_MS = 10_000
 CATCHUP_MARGIN_MS = 1_000      # block time must outrun the clock by more than the feed's receipt jitter
 # A family that just became valid is measuring its delay until its first timed watermark: for at least this long (or
 # four watermark intervals of the producer's hello) it reads STALE with measuring true, then STALE with no_watermark_ms.
@@ -111,10 +122,15 @@ class Family:
     wm_recv_wall_ms: int | None = None
     wm_recv_mono_ns: int | None = None
     valid_since_mono_ns: int | None = None  # when the family became valid (the measuring window starts here)
+    # The family's snapshot is expected (nothing has arrived for it yet, or it restarts from a snapshot after a view
+    # switch or a reconnect): INVALID reads "loading", not a fault. Cleared by every invalidation that names a fault.
+    loading: bool = True
 
-    def invalidate(self, reason: str) -> None:
+    def invalidate(self, reason: str, loading: bool | None = False) -> None:
         self.valid = False
         self.reason = reason
+        if loading is not None:
+            self.loading = loading
         self.applied_through = None
         self.since_seq = None
         self.wm_block = self.wm_block_time_ms = self.wm_recv_wall_ms = self.wm_recv_mono_ns = None
@@ -153,6 +169,7 @@ class MarketFeed:
         self.expected_start: int | None = None  # from hello.markets[m].start_seq
         self.book: NodeBook | None = None
         self.wm_hist: deque = deque()                # (receipt mono ns, receipt wall ms - block time ms) per timed watermark
+        self.catchup_hold_until_mono_ns: int | None = None   # the catching-up claim's hold (CATCHUP_HOLD_MS), with wm_hist
         self.triggers: NodeTriggers | None = None
         self.depth: dict | None = None
         self.bands: dict | None = None
@@ -208,16 +225,18 @@ class PosStream:
         self.data_block: int | None = None
         self.data_block_time_ms: int | None = None
         self.wm_hist: deque = deque()             # the stream's own timed watermarks: (receipt mono ns, receipt wall - block time)
+        self.catchup_hold_until_mono_ns: int | None = None   # the stream's catching-up hold, cleared with its history
         self.counters = {"duplicates": 0, "gaps": 0, "snapshots_applied": 0, "snapshots_rejected": 0,
                          "snapshots_discarded": 0, "snapshot_mismatches": 0, "orphan_parts": 0, "deltas_unapplied": 0,
                          "unknown_kinds": 0, "sets": 0, "drops": 0, "watermarks_inconsistent": 0}
 
-    def invalidate(self, reason: str) -> None:
-        self.fam.invalidate(reason)
+    def invalidate(self, reason: str, loading: bool | None = False) -> None:
+        self.fam.invalidate(reason, loading)
         self.positions = None
         self.assembly = None
         self.data_block = self.data_block_time_ms = None
         self.wm_hist.clear()                      # the stream's delay restarts at its next timed watermark
+        self.catchup_hold_until_mono_ns = None    # and so does its catching-up claim
 
 
 class FeedClient:
@@ -308,7 +327,7 @@ class FeedClient:
         self.connection = {"state": "disconnected", "since_wall_ms": wall_ms, "reason": reason}
         for mf in self.markets.values():
             self._discard_assembly(mf, f"connection closed ({reason})")
-            self._discard_stream_assembly(mf.opos, f"connection closed ({reason})")
+            self._discard_stream_assembly(mf.opos, f"connection closed ({reason})", loading=None)
 
     # --- lines ---------------------------------------------------------------------
     def on_line(self, obj: dict, wall_ms: int, mono_ns: int) -> None:
@@ -460,7 +479,8 @@ class FeedClient:
                 resumed = info.get("snapshot") == "resumed" and mf.last_seq is not None and start == mf.last_seq + 1
                 if not resumed:     # an honoured resume continues with nothing lost
                     if mf.last_seq is not None:
-                        self._invalidate_market(mf, f"reconnected without a resume ({info.get('snapshot')})")
+                        # a restart from a snapshot the plugin expects: INVALID, said as loading
+                        self._invalidate_market(mf, f"reconnected without a resume ({info.get('snapshot')})", loading=True)
                     mf.expected_start = start
                     mf.last_seq = (start - 1) if isinstance(start, int) else None
                     mf.run_start = start
@@ -505,14 +525,14 @@ class FeedClient:
                 if self.replay.get("state") == "ended":
                     for mf in self.markets.values():
                         self._discard_assembly(mf, "the replay ended inside a snapshot")
-                        self._discard_stream_assembly(mf.opos, "the replay ended inside a snapshot")
+                        self._discard_stream_assembly(mf.opos, "the replay ended inside a snapshot", loading=None)
         elif c == "dropped":
             self.counters["dropped"] += 1
             self.connection = {"state": "dropped", "since_wall_ms": wall_ms,
                                "reason": f"dropped by the producer ({obj.get('reason')})"}
             for mf in self.markets.values():
                 self._discard_assembly(mf, "dropped as a slow subscriber")
-                self._discard_stream_assembly(mf.opos, "dropped as a slow subscriber")
+                self._discard_stream_assembly(mf.opos, "dropped as a slow subscriber", loading=None)
         elif c == "error":
             self.counters["errors"] += 1
             self.connection = {"state": "refused", "since_wall_ms": wall_ms, "reason": str(obj.get("reason"))}
@@ -616,7 +636,7 @@ class FeedClient:
             self.views[name] = "full"
             ps.offered, ps.unavailable = True, None
             if ps.last_seq is not None:
-                ps.invalidate("switched to its market's full data: restarting from a snapshot")
+                ps.invalidate("switched to its market's full data: restarting from a snapshot", loading=True)
             start = info.get("start_seq")
             if isinstance(start, int) and not isinstance(start, bool) and start >= 1:
                 ps.expected_start, ps.last_seq, ps.run_start = start, start - 1, start
@@ -631,12 +651,13 @@ class FeedClient:
             ps.invalidate("not subscribed: positions ride only with the open market's full data")
         ps.last_seq = ps.expected_start = ps.run_start = None
 
-    def _full_data_lost(self, mf: MarketFeed, reason: str) -> None:
-        """The full-data families stop being delivered: each becomes invalid with the reason (flow stays)."""
+    def _full_data_lost(self, mf: MarketFeed, reason: str, loading: bool = False) -> None:
+        """The full-data families stop being delivered: each becomes invalid with the reason (flow stays); loading when
+        they restart from a snapshot the plugin expects (a switch to full data), not when the view is taken away."""
         self._discard_assembly(mf, reason)
         for fam in FULL_ONLY:
             if mf.fam[fam].valid or mf.fam[fam].reason != reason:
-                self._family_lost(mf, fam, reason)
+                self._family_lost(mf, fam, reason, loading)
         mf.depth = mf.bands = None
         mf.buffer.clear()
         mf.crossed = None
@@ -657,7 +678,7 @@ class FeedClient:
         full-data families restart from that snapshot; the flow window carries on only if it is still valid (the copy
         may repeat executions, counted once by tid). The position becomes start_seq - 1, never unknown, so the next
         line is checked: a number missing after the restart is a gap."""
-        self._full_data_lost(mf, reason)
+        self._full_data_lost(mf, reason, loading=True)
         mf.flow_seen_through_seq = mf.last_seq if mf.fam["flow"].valid else None
         if isinstance(start_seq, int) and not isinstance(start_seq, bool) and start_seq >= 1:
             mf.expected_start = start_seq
@@ -744,7 +765,7 @@ class FeedClient:
         if info.get("snapshot") == "resumed" and ps.last_seq is not None and start == ps.last_seq + 1:
             return
         if ps.last_seq is not None:
-            ps.invalidate(f"reconnected without a resume ({info.get('snapshot')})")
+            ps.invalidate(f"reconnected without a resume ({info.get('snapshot')})", loading=True)
         ps.expected_start = start
         ps.last_seq = (start - 1) if isinstance(start, int) else None
         ps.run_start = start
@@ -904,12 +925,12 @@ class FeedClient:
         f.last_change_seq = seq
         ps.data_block, ps.data_block_time_ms = ps.block, ps.block_time_ms     # this delta's block (its envelope)
 
-    def _discard_stream_assembly(self, ps: PosStream, reason: str) -> None:
+    def _discard_stream_assembly(self, ps: PosStream, reason: str, loading: bool | None = False) -> None:
         if ps.assembly is None:
             return
         ps.assembly = None
         ps.counters["snapshots_discarded"] += 1
-        ps.invalidate(f"incomplete owner position snapshot discarded: {reason}")
+        ps.invalidate(f"incomplete owner position snapshot discarded: {reason}", loading)
 
     def _buffer(self, mf: MarketFeed, seq, kind, body, block, bt) -> None:
         """Keep the book and trigger deltas since the gap boundary, for catching a later snapshot up (6.4).
@@ -1030,25 +1051,28 @@ class FeedClient:
             a.total = total
         limit_chunks = self.limits.get("snapshot_max_chunks", 4096)
         if a.bytes > self.cfg["max_snapshot_bytes"] or parts > limit_chunks:
-            self._discard_assembly(mf, "snapshot exceeds the client's byte or chunk bound")
+            self._discard_assembly(mf, "snapshot exceeds the client's byte or chunk bound", loading=False)
             return
         if part == parts:
             mf.assembly = None
             self._complete_snapshot(mf, a, mono_ns)
 
-    def _discard_assembly(self, mf: MarketFeed, reason: str) -> None:
+    def _discard_assembly(self, mf: MarketFeed, reason: str, loading: bool | None = None) -> None:
+        """A snapshot assembly dropped before it completed. By default the family keeps the loading flag it had (a
+        discard the connection's close, a drop or the replay's end caused is followed by a fresh snapshot); the two
+        faults, a snapshot that never completed in time or one beyond the client's bounds, pass False."""
         a = mf.assembly
         if a is None:
             return
         mf.assembly = None
         mf.counters["snapshots_discarded"] += 1
-        self._family_lost(mf, a.family, f"incomplete snapshot discarded: {reason}")
+        self._family_lost(mf, a.family, f"incomplete snapshot discarded: {reason}", loading)
         mf.note("snapshot discarded", family=a.family, reason=reason)
 
-    def _family_lost(self, mf: MarketFeed, fam: str, reason: str) -> None:
+    def _family_lost(self, mf: MarketFeed, fam: str, reason: str, loading: bool | None = False) -> None:
         """One state family invalidated (not the whole market): its state, any snapshot held aside for it, and the
         panel state built on it (book: heatmap history and walls) are dropped, so nothing bridges the gap."""
-        mf.fam[fam].invalidate(reason)
+        mf.fam[fam].invalidate(reason, loading)
         mf.held = [h for h in mf.held if h["family"] != fam]
         if fam == "book":
             mf.book = None
@@ -1072,7 +1096,7 @@ class FeedClient:
         for mf in self.markets.values():
             a = mf.assembly
             if a is not None and mono_ns - a.started_mono_ns > limit:
-                self._discard_assembly(mf, f"not complete within {self.cfg['snapshot_timeout_ms']} ms")
+                self._discard_assembly(mf, f"not complete within {self.cfg['snapshot_timeout_ms']} ms", loading=False)
             sa = mf.opos.assembly
             if sa is not None and mono_ns - sa.started_mono_ns > limit:
                 self._discard_stream_assembly(mf.opos, f"not complete within {self.cfg['snapshot_timeout_ms']} ms")
@@ -1198,10 +1222,10 @@ class FeedClient:
         mf.held = keep
 
     # --- invalidation ----------------------------------------------------------
-    def _invalidate_market(self, mf: MarketFeed, reason: str) -> None:
+    def _invalidate_market(self, mf: MarketFeed, reason: str, loading: bool = False) -> None:
         self._discard_assembly(mf, reason)
         for f in mf.fam.values():
-            f.invalidate(reason)
+            f.invalidate(reason, loading)
         mf.book = None
         mf.triggers = None
         mf.depth = None
@@ -1211,6 +1235,7 @@ class FeedClient:
         mf.crossed = None
         mf.panels = None          # history, walls and burst state never bridge a gap
         mf.wm_hist.clear()        # nor does the node feed's averaged delay: it restarts at the next timed watermark
+        mf.catchup_hold_until_mono_ns = None     # nor the catching-up claim held on that history
         mf.first_valid_mono_ns = None
         mf.invalidations += 1
         mf.flow_seen_through_seq = None
@@ -1218,13 +1243,66 @@ class FeedClient:
         mf.note("invalidated", reason=reason)
 
     # --- freshness (section 8) -----------------------------------------------------
+    # --- the connection's bearing on a status ------------------------------------------------------------------------
+    def _expecting_data(self, demand: dict | None = None) -> bool:
+        """Whether the connection is expected to deliver a snapshot, so an INVALID family awaiting one reads loading:
+        not while the relay refused, stopped, is full or isn't configured, and not while the feed is paused (idle)
+        unless the demand says a node panel is on screen again (the resuming case)."""
+        state = self.connection.get("state")
+        if state in ("refused", "stopped", "full", "not configured"):
+            return False
+        if state == "idle":
+            return bool(isinstance(demand, dict) and demand.get("panel_on_screen"))
+        return True
+
+    def _silence_threshold_ms(self) -> int:
+        """How long without a timed watermark a connected feed counts as silent: the delayed limit, or four of the
+        producer's watermark intervals (hello.limits) when those are longer, so a slow relay never flips."""
+        wi = self.limits.get("watermark_interval_ms")
+        if isinstance(wi, int) and not isinstance(wi, bool) and wi > 0:
+            return max(self.cfg["delayed_after_ms"], 4 * wi)
+        return self.cfg["delayed_after_ms"]
+
+    def _silence(self, hist, now_mono_ns: int) -> int | None:
+        """The time since the history's last timed watermark when the connection is up and it exceeds the silence
+        threshold; None otherwise (a dropped connection is said by its own words)."""
+        if not hist or self.connection.get("state") not in ("connected", "never connected"):
+            return None
+        s = round((now_mono_ns - hist[-1][0]) / 1e6)
+        return s if s > self._silence_threshold_ms() else None
+
+    def _silent_reason(self, silent_ms: int, delay_ms, state: str, now_mono_ns: int) -> str:
+        """The reason of a BEHIND or STALE family whose feed went quiet: what else is known of the connection, the
+        delay with its limit, and that it recovers by itself."""
+        if self.connection.get("reason") == WAITING_REASON:
+            lines = "the relay reports it is waiting for its publisher"
+        elif self.last_line_mono_ns is None:
+            lines = "no line of any kind has arrived either"
+        else:
+            age = (now_mono_ns - self.last_line_mono_ns) / 1e6
+            if age > self._silence_threshold_ms():
+                lines = f"no line of any kind has arrived either, the last one {age / 1000:.1f} s ago"
+            else:
+                lines = f"lines still arrive, the last {age / 1000:.1f} s ago, so the connection is up and the node's data isn't flowing"
+        win = self.cfg["delay_window_ms"] / 1000
+        if state == "STALE":
+            limit = f"stale above {self.cfg['stale_after_ms'] / 1000:g} s"
+        else:
+            limit = f"delayed above {self.cfg['delayed_after_ms'] / 1000:g} s"
+        return (f"feed silent: no watermark from the node feed for {silent_ms / 1000:.1f} s while the connection is up ({lines}); "
+                f"the node feed's delay is {delay_ms / 1000:.1f} s ({win:g} s average; {limit}); the feed's producer or its relay "
+                f"may have stopped sending; it recovers by itself when lines resume")
+
     def family_status(self, market: str, fam: str, now_wall_ms: int | None = None,
-                      now_mono_ns: int | None = None) -> dict:
+                      now_mono_ns: int | None = None, demand: dict | None = None) -> dict:
+        """One family's status. `demand` (the relay demand's status) only decides whether an INVALID family awaiting
+        its snapshot reads loading while the feed is paused (a node panel on screen again: _expecting_data)."""
         now_wall_ms = int(time.time() * 1000) if now_wall_ms is None else now_wall_ms
         now_mono_ns = time.monotonic_ns() if now_mono_ns is None else now_mono_ns
         mf = self.markets.get(market)
         if mf is None:
-            return {"state": "INVALID", "reason": "no data for this market from this source yet"}
+            return self._with_connection({"state": "INVALID", "reason": "no data for this market from this source yet",
+                                          **({"loading": True} if self._expecting_data(demand) else {})})
         f = mf.opos.fam if fam == "owner_pos" else mf.fam[fam]
         out = {"family": fam, "watermark_block": f.wm_block, "watermark_block_time_ms": f.wm_block_time_ms,
                "applied_through": f.applied_through,
@@ -1232,12 +1310,15 @@ class FeedClient:
                "delay_window_ms": self.cfg["delay_window_ms"], "delayed_after_ms": self.cfg["delayed_after_ms"],
                "stale_after_ms": self.cfg["stale_after_ms"]}
         if not f.valid:
-            return out | {"state": "INVALID", "reason": f.reason}
+            # loading: the snapshot is expected (nothing arrived yet, or a restart from one) on a connection expected to
+            # deliver it; a fault (a gap, malformed data, a snapshot that never completed) reads INVALID plainly
+            return self._with_connection(out | {"state": "INVALID", "reason": f.reason,
+                                                **({"loading": True} if f.loading and self._expecting_data(demand) else {})})
         if fam == "book" and mf.crossed is not None:
             c = mf.crossed
-            return out | {"state": "INVALID", "reason": (f"book crossed since seq {c['since_seq']} (best bid {c['best_bid']} at "
-                                                         f"or above best ask {c['best_ask']}); invalid until a fresh snapshot "
-                                                         "clears it")}
+            return self._with_connection(out | {"state": "INVALID", "reason": (
+                f"book crossed since seq {c['since_seq']} (best bid {c['best_bid']} at or above best ask {c['best_ask']}); "
+                "invalid until a fresh snapshot clears it")})
         if self.mode == "REPLAY":
             return out | {"state": "REPLAY", "reason": None, "replay": self.replay}
         if f.wm_recv_mono_ns is None:
@@ -1257,7 +1338,8 @@ class FeedClient:
         corr = int(self.skew.get("behind_ms") or 0)
         out["watermark_age_ms"] = round(since_ms)
         out["source_age_ms"] = round((f.wm_recv_wall_ms - f.wm_block_time_ms) + since_ms) + corr
-        d = self.delay(market, now_mono_ns, hist=mf.opos.wm_hist if fam == "owner_pos" else None, corr_ms=corr)
+        own = fam == "owner_pos"          # the position stream has a history and a hold of its own
+        d = self.delay(market, now_mono_ns, hist=mf.opos.wm_hist if own else None, corr_ms=corr, hold=mf.opos if own else None)
         out["delay_ms"] = d["delay_ms"]
         out["clock_skew_ms"] = d["clock_skew_ms"]
         state, reason = delay_state(d["delay_ms"], self.cfg)
@@ -1265,16 +1347,24 @@ class FeedClient:
         # quotes is that average (corrected for clock skew, as served), the one the note, the chip and delay_ms show.
         out["catching_up"] = bool(d.get("catching_up")) and state != "LIVE"
         if out["catching_up"]:
+            out["catching_up_hold_ms"] = d["catching_up_hold_ms"]
             reason = (f"catching up: the feed is replaying what it buffered, so the node's time advances faster than the "
                       f"clock (the delay is {d['delay_ms'] / 1000:.1f} s, {self.cfg['delay_window_ms'] / 1000:g} s average, "
                       f"and falling)")
+        # A connected feed that stopped sending watermarks is said as silent, not as a node that is behind. Never on a
+        # LIVE family; never beside the catching-up claim (its hold ends at the threshold, so the guard is belt and braces).
+        s = self._silence(mf.opos.wm_hist if own else mf.wm_hist, now_mono_ns)
+        if state != "LIVE" and s is not None and not out["catching_up"]:
+            out["silent_ms"] = s
+            reason = self._silent_reason(s, d["delay_ms"], state, now_mono_ns)
         return self._with_connection(out | {"state": state, "reason": reason})
 
     def _with_connection(self, out: dict) -> dict:
-        """A valid family's status while the feed connection isn't up: it names the connection's state, and a late
-        reason begins "disconnected:" so every reader says the feed is down beside the data it still serves. "never
-        connected" is the state of a client whose transport hasn't reported yet (lines fed directly, as the tests do):
-        lines are arriving, so it isn't a drop. Not applied to INVALID or REPLAY."""
+        """A status while the feed connection isn't up: it names the connection's state (every state, INVALID included,
+        so a reader never takes a frozen family for a live one), and a late reason begins "disconnected:" so every
+        reader says the feed is down beside the data it still serves. "never connected" is the state of a client whose
+        transport hasn't reported yet (lines fed directly, as the tests do): every transport reports connected before a
+        line can flow, so it is never a drop and isn't labelled. Not applied to REPLAY."""
         state = self.connection.get("state")
         if state in ("connected", "never connected"):
             return out
@@ -1285,16 +1375,23 @@ class FeedClient:
             out["reason"] = f"{prefix}; {out['reason']}" if out.get("reason") else prefix
         return out
 
-    def delay(self, market: str, now_mono_ns: int | None = None, hist=None, corr_ms: int = 0, gaps: int | None = None) -> dict:
+    def delay(self, market: str, now_mono_ns: int | None = None, hist=None, corr_ms: int = 0, gaps: int | None = None,
+              hold=None) -> dict:
         """The node feed's delay for a market: the age of its latest watermark (receipt wall time minus block time,
         plus the time since receipt), averaged exactly over the last delay_window_ms (or since the first watermark,
         if that is shorter), and its current value, each plus the clock-skew correction the caller passes (corr_ms,
         skew.behind_ms: a lower bound of the true age when this clock reads behind the producer's; clock_skew_ms
         carries it, None when none). The catching-up claim is gated on the corrected average and judged on the raw
-        offsets. Heartbeats don't count: a silent feed's delay keeps growing. gaps: how many invalidations the history
-        belongs to (the market's when not given), for the wording while no watermark has arrived."""
+        offsets, then held: `hold` is the object that owns the history (MarketFeed or PosStream; the market's feed when
+        the market's own history is read, none for a foreign `hist`), whose catchup_hold_until_mono_ns keeps the claim
+        for CATCHUP_HOLD_MS past the last pass of the rate test while the average is above the delayed limit and the
+        last watermark is within the silence threshold; catching_up_hold_ms is what is left of it. Heartbeats don't
+        count: a silent feed's delay keeps growing (last_watermark_age_ms says since when). gaps: how many
+        invalidations the history belongs to (the market's when not given), for the wording while no watermark has
+        arrived."""
         now_mono_ns = time.monotonic_ns() if now_mono_ns is None else now_mono_ns
         mf = self.markets.get(market)
+        owner = hold if hold is not None else (mf if hist is None else None)
         win = self.cfg["delay_window_ms"]
         corr = int(corr_ms or 0)
         base = {"window_ms": win, "delayed_after_ms": self.cfg["delayed_after_ms"],
@@ -1322,5 +1419,23 @@ class FeedClient:
             covered += span
         cur = hist[-1][1] + (now_mono_ns - hist[-1][0]) / 1e6
         avg = total / covered if covered > 0 else cur
-        return base | {"delay_ms": round(avg) + corr, "current_ms": round(cur) + corr, "covered_ms": round(covered),
-                       "catching_up": catching_up(hist, now_mono_ns, round(avg) + corr, self.cfg)}
+        avg_c = round(avg) + corr
+        claim = catching_up(hist, now_mono_ns, avg_c, self.cfg)
+        quiet_ms = (now_mono_ns - hist[-1][0]) / 1e6
+        thr = self._silence_threshold_ms()
+        remain = CATCHUP_HOLD_MS
+        if owner is not None:
+            if claim:
+                owner.catchup_hold_until_mono_ns = now_mono_ns + CATCHUP_HOLD_MS * 1_000_000
+            elif (avg_c > self.cfg["delayed_after_ms"] and owner.catchup_hold_until_mono_ns is not None
+                  and now_mono_ns < owner.catchup_hold_until_mono_ns and quiet_ms <= thr):
+                claim = True                     # inside the hold: the word doesn't change back
+            else:
+                owner.catchup_hold_until_mono_ns = None   # LIVE, or the silence threshold passed: the replay is over
+            if claim:
+                remain = max(0, round(min((owner.catchup_hold_until_mono_ns - now_mono_ns) / 1e6, thr - quiet_ms)))
+        out = base | {"delay_ms": avg_c, "current_ms": round(cur) + corr, "covered_ms": round(covered),
+                      "catching_up": claim, "last_watermark_age_ms": round(quiet_ms)}
+        if claim:
+            out["catching_up_hold_ms"] = remain
+        return out

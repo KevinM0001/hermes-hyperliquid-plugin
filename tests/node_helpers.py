@@ -114,8 +114,12 @@ def check_late(block: dict, st: dict, label: str) -> None:
             assert note.endswith(" s behind and falling") and f"{st['delay_ms'] / 1000:.1f} s" in note, (note, st)
             return
         if isinstance(st.get("delay_ms"), (int, float)):
+            # a silent feed's note ends "; the feed has been silent for N.N s" (1.1.0), a disconnected one "; the feed is
+            # disconnected": the figure is in the note, not necessarily at its end
             assert note and note.startswith(f"as of the node's {label}"), (label, note, st)
             assert f"{st['delay_ms'] / 1000:.1f} s behind" in note and " at " in note, (note, st)
+            if isinstance(st.get("silent_ms"), (int, float)):
+                assert note.endswith(f"; the feed has been silent for {st['silent_ms'] / 1000:.1f} s"), (note, st)
         else:
             assert note == st.get("reason"), (label, note, st)
     else:

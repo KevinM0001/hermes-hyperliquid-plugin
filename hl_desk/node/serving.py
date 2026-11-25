@@ -23,23 +23,42 @@ shows itself, counting the served age and every second since it asked (app.js sn
 
 from __future__ import annotations
 
-from .client import delay_state
+from .client import CATCHUP_HOLD_MS, delay_state
 from .panels import CENSUS_BANDS_KEYS, CENSUS_BOOK_KEYS, THIN_NOTE, as_of_note, census_withheld, usable
 
 USABLE = ("LIVE", "REPLAY")
 BUCKET_KEYS = ("new_long", "cover", "new_short", "exit")
 
 
+def _hold_ms(st: dict) -> float:
+    """How long a served status keeps its catching-up claim: the remainder it carries (catching_up_hold_ms), else the
+    plugin's hold (a status from before the field existed)."""
+    hold = st.get("catching_up_hold_ms")
+    return hold if isinstance(hold, (int, float)) and not isinstance(hold, bool) else CATCHUP_HOLD_MS
+
+
+def _disconnected_prefix(st: dict) -> str:
+    """The "disconnected:" prefix a late reason carries while the status names a feed connection that isn't up, so the
+    served copy says the feed is down as the build would have (as_of_note then adds "; the feed is disconnected")."""
+    conn = st.get("connection")
+    return f"disconnected: the feed connection is {conn}; " if isinstance(conn, str) and conn != "connected" else ""
+
+
 def aged_status(st: dict | None, age_ms: float | None) -> dict | None:
     """A family status as it stands age_ms after it was judged (None: unknown). Only LIVE statuses change state; a
-    BEHIND or STALE status judged while catching up loses that claim after 3 s (the replay it described is over or
-    unknown by then) and gets back the plain delay reason of its own state (delayed or stale)."""
+    BEHIND or STALE status judged while catching up loses that claim once it is older than the hold it was served with
+    (catching_up_hold_ms, the remainder of the plugin's 10 s hold past the last pass of the rate test; the plugin's hold
+    when the field is missing; the fixed 3 s drop is gone) and gets back the plain delay reason of its own state
+    (delayed or stale). A LIVE status re-judged past a limit while its connection names a feed that isn't up gets the
+    "disconnected:" prefix re-applied, as the build would word it."""
     if not isinstance(st, dict):
         return st
     if st.get("state") != "LIVE":
-        if st.get("catching_up") and (age_ms is None or age_ms > 3_000):
+        if st.get("catching_up") and (age_ms is None or age_ms > _hold_ms(st)):
             plain = delay_state(st.get("delay_ms"), st)[1] if isinstance(st.get("delay_ms"), (int, float)) else st.get("reason")
-            return dict(st, catching_up=False, reason=plain)
+            out = dict(st, catching_up=False, reason=f"{_disconnected_prefix(st)}{plain}" if plain else plain)
+            out.pop("catching_up_hold_ms", None)
+            return out
         return st
     if age_ms is None:
         return dict(st, state="STALE", reason="the snapshot's age when served isn't known, so it can't be shown as current")
@@ -51,7 +70,7 @@ def aged_status(st: dict | None, age_ms: float | None) -> dict | None:
         out[k] = round(st[k] + age_ms)
     state, reason = delay_state(out["delay_ms"], st)
     if state != "LIVE":
-        return out | {"state": state, "reason": f"{reason}, by the time this was served"}
+        return out | {"state": state, "reason": f"{_disconnected_prefix(st)}{reason}, by the time this was served"}
     return out
 
 
@@ -72,9 +91,10 @@ def aged_view(view: dict | None, age_ms: float) -> dict | None:
                   aged_by_ms=round(age_ms))
         state, reason = delay_state(dl["delay_ms"], dl | {"delay_window_ms": dl["window_ms"]})
         dl.update(state=state, reason=reason)
-    if isinstance(dl, dict) and dl.get("catching_up") and (age_ms is None or age_ms > 3_000):
+    if isinstance(dl, dict) and dl.get("catching_up") and (age_ms is None or age_ms > _hold_ms(dl)):
         # the market's delay block drops the catching-up claim on the same rule as the families (aged_status)
         dl = dict(dl, catching_up=False)
+        dl.pop("catching_up_hold_ms", None)
     if fams == view["families"] and dl is view.get("delay"):
         return view
     out = dict(view, families=fams, delay=dl)
