@@ -99,7 +99,11 @@ def os_bound() -> tuple[float | None, str]:
         tx = _Timex()
         tx.modes = 0
         state = libc.adjtimex(ctypes.byref(tx))
-        if state < 0 or state == TIME_ERROR or tx.status & STA_UNSYNC:
+        if state < 0:
+            # The call failed (EPERM under a seccomp profile, EFAULT): the kernel state wasn't read, so nothing is assumed
+            # about the clock and the values read unverified, labelled, as the module docstring says.
+            value, basis = None, f"the clock error bound couldn't be read: adjtimex failed (errno {ctypes.get_errno()})"
+        elif state == TIME_ERROR or tx.status & STA_UNSYNC:
             value, basis = ((ASSUMED_WSL_BOUND_S, ASSUMED_WSL_BASIS) if _is_wsl()
                             else (ASSUMED_UNSYNC_BOUND_S, ASSUMED_UNSYNC_BASIS))
         else:

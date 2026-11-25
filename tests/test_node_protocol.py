@@ -706,8 +706,9 @@ def test_a_duplicate_or_delayed_line_never_clears_clock_skew(surfaces):
     """Review 5, B1. Lines received on a clock 2.5 s behind the producer's: every family is LIVE with the skew as a
     label and a correction (clock_skew_ms, counted into the delay) and the ladder served (1.1.0). A verbatim duplicate
     of an earlier watermark (ignored as a duplicate), and then an accepted heartbeat that was simply delayed (an old
-    publication time), must not clear the skew: still labelled through chat and tab. Only once no skewed line has
-    been seen for the whole window does the clock relationship recover and the label go."""
+    publication time), must not clear the skew: still labelled through chat and tab. Nor does one well-clocked line
+    after the skewed ones have left the window (the window then holds that line alone): only once a whole window of
+    well-clocked lines has arrived does the clock relationship recover and the label go (a review of Nov 25)."""
     h, ms = _xyz_market(XY)
     plugin = surfaces([XY])
     c = plugin.attach(client(cfg={"stale_after_ms": 10 ** 9, "delayed_after_ms": 10 ** 9}))
@@ -732,9 +733,15 @@ def test_a_duplicate_or_delayed_line_never_clears_clock_skew(surfaces):
     v = plugin.read(XY, t)
     assert c.skew["suspected"] is True and all(f["clock_skew_ms"] == skew_ms for f in v["families"].values())
     assert plugin.last["node_book"]["ladder"]["bids"]
-    t2 = t + 10_001                                                        # a whole window of well-clocked lines
+    t2 = t + 10_001                                                        # one well-clocked line, the window holding it alone
     c.on_line({"v": 2, "control": "heartbeat", "epoch": c.epoch, "session": c.session, "pub_ms": t2 - 30}, t2, t2 * 10 ** 6)
     st = c.family_status(XY, "book", t2, t2 * 10 ** 6)
+    assert c.skew["suspected"] is True and st["state"] == "LIVE" and st["clock_skew_ms"] == skew_ms
+    for k in range(1, 10):                                                 # a whole window of well-clocked lines
+        tk = t2 + k * 1_000
+        c.on_line({"v": 2, "control": "heartbeat", "epoch": c.epoch, "session": c.session, "pub_ms": tk - 30}, tk, tk * 10 ** 6)
+    t3 = t2 + 9_000
+    st = c.family_status(XY, "book", t3, t3 * 10 ** 6)
     assert c.skew["suspected"] is False and st["state"] == "LIVE" and st["clock_skew_ms"] is None
 
 

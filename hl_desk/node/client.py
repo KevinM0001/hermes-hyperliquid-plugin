@@ -88,7 +88,10 @@ def catching_up(hist, now_mono_ns: int, delay_ms, cfg: dict) -> bool:
 # Clock skew is judged on the worst offset (receipt wall time minus publication time) among the LIVE lines accepted in
 # the last SKEW_WINDOW_MS: a delayed line, whose offset is large, never clears a skew seen moments before it. Skew is a
 # label and a correction (behind_ms is added to the delay as a lower bound of the true age), never a withholding state.
-# Silence doesn't clear it: the two clocks don't change because the feed is quiet; a window of well-clocked lines does.
+# Silence doesn't clear it: the two clocks don't change because the feed is quiet; a window of well-clocked lines does,
+# and only a window: after a quiet spell the first line judges alone (the earlier samples are past the horizon), so a
+# skew judged on more than one line stands on its evidence until the window has refilled (_skew_window_full), never
+# cleared by one line; a skew judged on a single line is provisional and the next lines re-judge it.
 # `bad` is a deprecated alias of `suspected`, kept for readers of node_status.
 SKEW_WINDOW_MS = 10_000
 
@@ -369,13 +372,30 @@ class FeedClient:
         while self.skew_samples and self.skew_samples[0][0] < horizon:
             self.skew_samples.popleft()
         worst = min(o for _, o in self.skew_samples)
+        tol = self.cfg["skew_tolerance_ms"]
+        if self.skew.get("suspected") and (self.skew.get("samples") or 0) >= 2 and worst >= -tol and not self._skew_window_full(mono_ns):
+            # The window hasn't refilled since a quiet spell: one buffered or delayed line (a large offset) would clear a
+            # skew seen moments before it, so a judgement that rested on a window of lines stands on its evidence (the
+            # note says how old it is) and only the latest offset is noted; one that rested on a single line is
+            # provisional and the next lines re-judge it. A line that shows the skew again is judged at once, below.
+            self.skew = dict(self.skew, last_offset_ms=off)
+            return
         # A negative receipt offset can only be this clock behind the producer's: the worst one over the window is the
         # least the clock is behind, and the delay counts it. Transit and buffering can't be told apart from a clock
         # ahead, so a window whose every line arrived long after its stamp is noted (ahead_ms), never corrected away.
-        behind = -worst if worst < -self.cfg["skew_tolerance_ms"] else 0
+        behind = -worst if worst < -tol else 0
         self.skew = {"suspected": behind > 0, "bad": behind > 0, "behind_ms": behind, "last_offset_ms": off,
                      "worst_offset_ms": worst, "ahead_ms": worst if worst > AHEAD_NOTE_MS else None,
                      "window_ms": SKEW_WINDOW_MS, "samples": len(self.skew_samples), "last_sample_mono_ns": mono_ns}
+
+    def _skew_window_full(self, mono_ns: int) -> bool:
+        """Whether the skew samples span the window less one line interval (the producer's heartbeat interval, 1 s when
+        the hello gave none): the judgement then rests on a window of lines, not on the first few after a silence."""
+        if len(self.skew_samples) < 2:
+            return False
+        hb = self.limits.get("heartbeat_interval_ms")
+        hb = hb if isinstance(hb, int) and not isinstance(hb, bool) and hb > 0 else 1000
+        return mono_ns - self.skew_samples[0][0] >= (SKEW_WINDOW_MS - hb) * 1_000_000
 
     def _measuring_max_ms(self) -> int:
         """How long a family that just became valid reads 'measuring' before its missing watermark is said plainly:
@@ -1345,7 +1365,10 @@ class FeedClient:
         state, reason = delay_state(d["delay_ms"], self.cfg)
         # The flag is judged on the same averaged delay as the state, so it never sits on a LIVE family; the figure it
         # quotes is that average (corrected for clock skew, as served), the one the note, the chip and delay_ms show.
-        out["catching_up"] = bool(d.get("catching_up")) and state != "LIVE"
+        # Never while the connection isn't up: nothing can be replaying on a dropped connection, so the plain delay reason
+        # applies and _with_connection prefixes it with the drop (the owner's hold is left alone for the resume).
+        out["catching_up"] = (bool(d.get("catching_up")) and state != "LIVE"
+                              and self.connection.get("state") in ("connected", "never connected"))
         if out["catching_up"]:
             out["catching_up_hold_ms"] = d["catching_up_hold_ms"]
             reason = (f"catching up: the feed is replaying what it buffered, so the node's time advances faster than the "

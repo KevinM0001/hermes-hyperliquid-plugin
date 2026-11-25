@@ -389,6 +389,8 @@ def withhold(w: dict, trades_reason: str | None = None, book_reason: str | None 
     if price_reason and out.get("price") is not None:
         out["price"] = None
         out["price_reason"] = price_reason
+        out.pop("price_status", None)             # a withheld price carries no label: its field is stale, not delayed
+        out.pop("price_status_reason", None)
         for rk in ("range_24h", "range_7d"):
             r = out.get(rk)
             if isinstance(r, dict) and r.get("state") == "ready":

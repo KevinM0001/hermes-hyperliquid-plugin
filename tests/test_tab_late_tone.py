@@ -168,6 +168,8 @@ def test_late_word_has_no_digits():
         (["lateWord", "STALE", {"no_watermark_ms": 35200}], "stale"),
         (["lateWord", "STALE", {}], "stale"),
         (["lateWord", "STALE", None], "stale"),
+        (["lateWord", "BEHIND", {}], "delayed"),                                   # the bare fallback agrees with lateLabel
+        (["lateWord", "BEHIND", None], "delayed"),
         (["lateWord", "STALE", {"delay_ms": 35000, "connection": "disconnected"}], "delayed"),
         (["lateWord", "STALE", {"silent_ms": 35200, "delay_ms": 37100}], "feed silent"),
         (["lateWord", "STALE", {"screen_lag_ms": 31000}], "no new snapshot"),
@@ -188,7 +190,7 @@ def test_late_head_is_the_word_with_the_state_in_brackets_when_they_differ():
         (["lateHead", "book", "STALE", {"delay_ms": 73500}], "book: delayed (STALE)"),
         (["lateHead", "book", "BEHIND", {"delay_ms": 12000}], "book: delayed (BEHIND)"),
         (["lateHead", "book", "STALE", {}], "book: stale"),
-        (["lateHead", "book", "BEHIND", {}], "book: stale (BEHIND)"),             # the bare fallback (unreachable: BEHIND carries a figure)
+        (["lateHead", "book", "BEHIND", {}], "book: delayed (BEHIND)"),           # the bare fallback is the state's own word (unreachable: BEHIND carries a figure)
         (["lateHead", "book", "LIVE", {}], "book: LIVE"),
         (["lateHead", "book", "LIVE", {"connection": "idle"}], "book: LIVE"),
         (["lateHead", "book", "REPLAY", {}], "book: REPLAY"),
@@ -222,9 +224,16 @@ def test_the_tone_maps_and_the_stylesheet():
                  ".hd-tone-dim { color: var(--hd-muted); border-color: var(--hd-line); }",
                  ".hd-dim { color: var(--hd-muted); }",
                  ".hd-tone-text-info { color: #C9D6FF; }",
-                 ".hd-na-loading { color: #C9D6FF; }"]:                            # a loading body in the info text colour
+                 ".hd-na-loading { color: #C9D6FF; }",                             # a loading body in the info text colour
+                 ".hd-delaybar-sub.hd-late { color: var(--hd-text-2); }",          # the strip's reason keeps its tone
+                 ".hd-delaybar-sub.hd-tone-text-info { color: #C9D6FF; }",
+                 ".hd-nodestrip .hd-delaybar { flex-wrap: wrap; }",                # the strip's aging note wraps, readable without a hover
+                 ".hd-nodestrip .hd-delaybar-note { flex: 1 1 100%; min-width: 0; text-align: left; white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.35; }",
+                 ".hd-nodestrip .hd-delaybar-note:empty { display: none; }"]:
         assert rule in CSS, rule
     assert CSS.index(".hd-na { color: #FBE3A6;") < CSS.index(".hd-na-loading { color: #C9D6FF; }")   # the later rule wins
+    assert CSS.index(".hd-delaybar-sub {") < CSS.index(".hd-delaybar-sub.hd-late {") and CSS.index(".hd-late {") < CSS.index(".hd-delaybar-sub.hd-late {")
+    assert CSS.index(".hd-tone-text-info {") < CSS.index(".hd-delaybar-sub.hd-tone-text-info {")
     # The colour tokens are declared on the tab's root element (.hd-root), the scope every var(--hd-*) resolves in.
     root = re.search(r"\.hd-root\s*\{(.*?)\}", CSS, re.S).group(1)
     assert "--hd-text-2: #E0E0E0;" in root and "--hd-muted:" in root and "--hd-line:" in root
@@ -245,6 +254,8 @@ def test_the_as_of_line_is_not_dim_and_never_without_a_figure_and_never_says_ref
     assert 'if (isNum(f.screen_lag_ms)) return "as of the node\'s " + (what || "book") + " at " + at + "; no new snapshot for " + Math.round(f.screen_lag_ms / 1000) + " s";' in note
     assert note.index("f.screen_lag_ms") < note.index("if (f.catching_up)")
     assert '(isNum(f.silent_ms) ? " (feed silent " + lateFigure(f.silent_ms) + ")" : "")' in note
+    # the feed's state is named on the catching-up line too (the plugin never claims both; an older copy might)
+    assert 'const feed = conn && conn !== "connected" ? " (feed " + conn + ")" : "";' in note and '" behind and falling" + feed' in note
     line = _component("LateLine")
     assert ('className: "hd-late", title: lag ? SCREEN_LAG_NOTE : "the figures are the node\'s at this block time; the node feed can run behind the chain, '
             'especially in busy sessions"') in line
@@ -313,6 +324,30 @@ def test_one_vocabulary_in_the_mode_the_bodies_and_the_gates():
     assert _component("nodeGate").count("loading:") == 2
     assert "loading: v.loading === true" in _component("nodeGate") and "loading: x.loading === true" in _component("nodeGate")
     assert "loading: hs.loading === true" in _component("heatGate")
+    # every other body built on a node block passes the plugin's flag too (contract D: the Flow Deck's buckets, a burst's node
+    # activity, the wallet split, the ladder's stops cells and the chart's layer titles), so no body reads "unavailable" or
+    # "withheld" beside a chip that reads "loading"
+    assert "loading: ab.loading === true, block: true" in _component("DeckBuckets")
+    assert "loading: na.loading === true" in _component("BurstNode")
+    assert "loading: s.loading === true, block: true" in _component("WalletSplit")
+    assert "compact: true, loading: st.loading === true" in _component("stopsCell")
+    assert '(st.loading === true ? "loading: " : "unavailable: ")' in _component("stopsTitle")
+    chart = _component("PriceChart")
+    assert '(part.loading === true ? "loading: " : "withheld: ")' in chart and '(flowSrc.loading === true ? "loading: " : "withheld: ")' in chart
+    assert 'return "withheld: "' not in APP
+
+
+def test_the_watch_rows_show_the_prices_status():
+    """The watch price's freshness label (deck.watch.price_status, set when the price's field was delayed or unverified at
+    build or lapsed to delayed on screen): a status dot in the field's tone beside the price and the status first in its
+    hover, in the selected market's row and the one-line rows alike; nothing beside a withheld price (no status is sent)."""
+    row, mini = _component("WatchRow"), _component("WatchMini")
+    assert 'className: "hd-num hd-wpx", title: priceTitle(w) }' in row and "priceDot(w)," in row
+    assert 'className: "hd-num hd-wpx", title: priceTitle(w) }' in mini and "priceDot(w)," in mini
+    helper = _component("priceTitle")
+    assert 'typeof w.price_status === "string"' in helper and '"hd-sdot hd-tone-" + (STATUS_TONE[w.price_status] || "info")' in helper
+    assert "w.price_status_reason" in helper and '"aria-label": "price " + w.price_status' in helper
+    assert 'if (!w || typeof w.price_status !== "string") return null;' in helper
 
 
 # --- the node strip -------------------------------------------------------------------------------------
@@ -365,8 +400,11 @@ def test_the_aging_note_reaches_the_strip_the_header_and_the_status_row():
     assert "const hiddenAtRef = useRef(0);" in APP and "let hiddenAt = 0;" not in APP
     assert "if (document.hidden) { hiddenAtRef.current = Date.now(); return; }" in APP
     assert "if (hiddenAtRef.current && Date.now() - hiddenAtRef.current > 30000) chosen.current = true;" in APP
-    assert ('const agedWhy = aged && aged.indexOf("no new snapshot for ") === 0 ? ((hidden || (hiddenAtRef.current && lastOkAt < hiddenAtRef.current)) '
-            '? AGED_PAUSED : AGED_BUSY) : null;') in APP
+    assert "const paused = !!(hidden || (hiddenAtRef.current && lastOkAt < hiddenAtRef.current && !pollErr && !gap && sinceShown < 2 * POLL_MS));" in APP
+    assert 'const agedWhy = aged && aged.indexOf("no new snapshot for ") === 0 ? (paused ? AGED_PAUSED : AGED_BUSY) : null;' in APP
+    assert "const shownAtRef = useRef(0);" in APP and "const [sinceShown, setSinceShown] = useState(0);" in APP
+    assert "shownAtRef.current = Date.now();\n        setSinceShown(0);\n        poll(true);" in APP
+    assert "setSinceShown(shownAtRef.current ? Date.now() - shownAtRef.current : 0);" in APP
     assert "h(NodeStrip, { ns: nstat, v: nlive, market: m.market, delay: nlive && nlive.delay, aged: aged, agedWhy: agedWhy, pollNote: pollNote," in APP
     assert "busy: busy, action: action, onControl: control, aged: aged, agedWhy: agedWhy, pollNote: pollNote," in APP
     assert "h(ProvRows, { resp: resp, aged: aged, agedWhy: agedWhy, pollNote: pollNote })" in APP
@@ -382,6 +420,33 @@ def test_the_aging_note_reaches_the_strip_the_header_and_the_status_row():
     assert '(props.aged ? props.aged + (props.agedWhy ? "; " + props.agedWhy : "") : "")' in rows
     assert 'title: [props.pollNote, props.aged, props.agedWhy].filter(Boolean).join("\\n")' in rows
     assert '"Snapshot on screen: "' not in APP
+
+
+@needs_node
+def test_the_paused_reading_needs_a_pause_that_explains_the_lag():
+    """The renderer's "polling was paused" reading, evaluated: a hidden tab; a tab just back on screen (under two polls)
+    with no snapshot since it was hidden and the route neither failed nor answered without a snapshot. A gap or a failed
+    poll (the plugin, not the pause, is the reason), a return longer ago than two polls (the plugin had its chance), a
+    snapshot received since the tab was hidden, or a tab never hidden read AGED_BUSY instead (a review of Nov 25)."""
+    expr = re.search(r"^    const paused = (.*);$", APP, re.M).group(1)
+    cases = {
+        "hidden": {"hidden": True, "hiddenAt": 0, "lastOkAt": 500, "pollErr": None, "gap": None, "sinceShown": 0},
+        "just_back": {"hidden": False, "hiddenAt": 100, "lastOkAt": 50, "pollErr": None, "gap": None, "sinceShown": 500},
+        "just_back_never_ok": {"hidden": False, "hiddenAt": 100, "lastOkAt": None, "pollErr": None, "gap": None, "sinceShown": 1999},
+        "back_with_a_gap": {"hidden": False, "hiddenAt": 100, "lastOkAt": 50, "pollErr": None, "gap": {"error": "no current snapshot"}, "sinceShown": 500},
+        "back_with_a_failed_poll": {"hidden": False, "hiddenAt": 100, "lastOkAt": 50, "pollErr": {"message": "x", "at": 1}, "gap": None, "sinceShown": 500},
+        "back_for_two_polls": {"hidden": False, "hiddenAt": 100, "lastOkAt": 50, "pollErr": None, "gap": None, "sinceShown": 2000},
+        "a_snapshot_since": {"hidden": False, "hiddenAt": 100, "lastOkAt": 200, "pollErr": None, "gap": None, "sinceShown": 500},
+        "never_hidden": {"hidden": False, "hiddenAt": 0, "lastOkAt": None, "pollErr": None, "gap": None, "sinceShown": 0},
+    }
+    script = ("const POLL_MS = 1000;\nconst cases = " + json.dumps(cases) + ";\nconst out = {};\n"
+              "for (const k in cases) { const c = cases[k]; const hidden = c.hidden, lastOkAt = c.lastOkAt, pollErr = c.pollErr, gap = c.gap, "
+              "sinceShown = c.sinceShown; const hiddenAtRef = { current: c.hiddenAt }; out[k] = " + expr + "; }\n"
+              "process.stdout.write(JSON.stringify(out));\n")
+    r = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, timeout=30, check=True)
+    assert json.loads(r.stdout) == {"hidden": True, "just_back": True, "just_back_never_ok": True, "back_with_a_gap": False,
+                                    "back_with_a_failed_poll": False, "back_for_two_polls": False, "a_snapshot_since": False, "never_hidden": False}
+    assert "const POLL_MS = 1000;" in APP
 
 
 # --- what must not change ------------------------------------------------------------------------------------

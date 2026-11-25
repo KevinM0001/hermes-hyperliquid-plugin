@@ -14,7 +14,7 @@ the numbers and the delay keeps counting up. Only no data and INVALID (a gap, a 
 family) withhold, at build time and here alike (UNKNOWN is reserved: never produced since 1.1.0, still withheld by the
 `usable` checks should a reader meet one); a family that was usable when built never lapses into either by waiting, so
 nothing is withheld here that the build served. A STALE status measuring its delay, or naming a missing watermark, is
-served as judged: non-LIVE statuses aren't re-aged.
+served as judged: non-LIVE statuses aren't re-aged, and neither is a BEHIND or STALE delay block (its silent words stay).
 
 A historical snapshot (read by ID) is not aged: it is labelled as of its build time. REPLAY families run on the
 replay's own clock and are never aged. The tab's snapshot route isn't aged here either: the tab ages what it
@@ -84,17 +84,24 @@ def aged_view(view: dict | None, age_ms: float) -> dict | None:
         return view
     fams = {k: aged_status(v, age_ms) for k, v in view["families"].items()}
     dl = view.get("delay")
-    if isinstance(dl, dict) and dl.get("available") and dl.get("state") == "LIVE" and age_ms is None:
-        dl = dict(dl, state="STALE", reason="the snapshot's age when served isn't known, so it can't be shown as current")
-    elif isinstance(dl, dict) and dl.get("available") and age_ms is not None:
-        dl = dict(dl, delay_ms=round(dl["delay_ms"] + age_ms), current_ms=round(dl["current_ms"] + age_ms),
-                  aged_by_ms=round(age_ms))
-        state, reason = delay_state(dl["delay_ms"], dl | {"delay_window_ms": dl["window_ms"]})
-        dl.update(state=state, reason=reason)
+    if isinstance(dl, dict) and dl.get("available") and dl.get("state") == "LIVE":
+        # Only a LIVE block is re-aged, as aged_status re-ages only a LIVE family: a BEHIND or STALE block is served as
+        # judged, so a silent feed's words (silent_ms, "feed silent:") stay on the served copy beside the families and
+        # the ladder's note that say the same (a review of Nov 25).
+        if age_ms is None:
+            dl = dict(dl, state="STALE", reason="the snapshot's age when served isn't known, so it can't be shown as current")
+        else:
+            dl = dict(dl, delay_ms=round(dl["delay_ms"] + age_ms), current_ms=round(dl["current_ms"] + age_ms),
+                      aged_by_ms=round(age_ms))
+            state, reason = delay_state(dl["delay_ms"], dl | {"delay_window_ms": dl["window_ms"]})
+            dl.update(state=state, reason=reason)
     if isinstance(dl, dict) and dl.get("catching_up") and (age_ms is None or age_ms > _hold_ms(dl)):
-        # the market's delay block drops the catching-up claim on the same rule as the families (aged_status)
+        # the market's delay block drops the catching-up claim on the same rule as the families (aged_status) and gets
+        # back the plain reason of its own state
         dl = dict(dl, catching_up=False)
         dl.pop("catching_up_hold_ms", None)
+        if isinstance(dl.get("delay_ms"), (int, float)) and isinstance(dl.get("window_ms"), (int, float)):
+            dl["reason"] = delay_state(dl["delay_ms"], dl | {"delay_window_ms": dl["window_ms"]})[1]
     if fams == view["families"] and dl is view.get("delay"):
         return view
     out = dict(view, families=fams, delay=dl)

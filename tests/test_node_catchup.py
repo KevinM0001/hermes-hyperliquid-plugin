@@ -172,6 +172,14 @@ def test_the_hold_is_cleared_with_the_history_and_left_by_a_disconnect():
     held_until = mf.catchup_hold_until_mono_ns
     c.on_disconnect("relay closed the socket", 7_000)
     assert list(mf.wm_hist) == burst and mf.catchup_hold_until_mono_ns == held_until
+    # the served block makes no claim while the connection is down (nothing replays on it); the owner's hold is untouched
+    # and the claim is back on the resume, inside the hold
+    down = panels.node_delay(c, "X", 7_500 * ms)
+    assert down["catching_up"] is False and "catching_up_hold_ms" not in down and down["state"] == "STALE"
+    assert mf.catchup_hold_until_mono_ns == held_until
+    c.on_connect(7_600)
+    assert panels.node_delay(c, "X", 7_700 * ms)["catching_up"] is True
+    c.on_disconnect("relay closed the socket", 7_800)
     c._invalidate_market(mf, "sequence gap: expected 10, got 12")
     assert not mf.wm_hist and mf.catchup_hold_until_mono_ns is None
     mf.wm_hist.append((8_000 * ms, 72_000))
@@ -189,6 +197,47 @@ def test_the_hold_is_cleared_with_the_history_and_left_by_a_disconnect():
     assert d["catching_up"] is True and d["catching_up_hold_ms"] == CATCHUP_HOLD_MS and mf.catchup_hold_until_mono_ns is None
     d = c.delay("X", 7_500 * ms, hist=burst)
     assert d["catching_up"] is False and "catching_up_hold_ms" not in d       # no hold for a history nobody owns
+
+
+def test_a_dropped_connection_ends_the_claim_on_the_status_and_names_the_drop():
+    """The live recording's replay (catching up at 1.5 s in), then the connection drops: the family's status makes no
+    catching-up claim (nothing replays on a dropped connection), reads "disconnected: ..." with the plain delay and no hold
+    field, and its note says the feed is disconnected without "catching up"; the delay block agrees; the owner's hold is
+    left for the resume, and the claim is back once the connection is. A served copy that says both (an older build)
+    names the drop in its note too."""
+    h, msgs = read_recording(LIVE)
+    c = client(cfg=LIMITS)
+    c.on_connect(msgs[0][0] - 1)
+    c.on_line(hello_from(h), msgs[0][0] - 1, 0)
+    t0 = msgs[0][0]
+    rx_c = None
+    for rx, m in msgs:
+        c.on_line(m, rx, rx * 10 ** 6)
+        if m.get("market") == "HYPE" and m.get("kind") == "watermark" and rx - t0 >= 1_500:
+            rx_c = rx
+            break
+    st = c.family_status("HYPE", "book", rx_c, rx_c * 10 ** 6)
+    assert st["catching_up"] is True and "connection" not in st
+    mf = c.markets["HYPE"]
+    held = mf.catchup_hold_until_mono_ns
+    assert held is not None
+    c.on_disconnect("relay closed the socket", rx_c + 100)
+    t = rx_c + 500
+    down = c.family_status("HYPE", "book", t, t * 10 ** 6)
+    assert down["catching_up"] is False and "catching_up_hold_ms" not in down and down["connection"] == "disconnected"
+    assert down["reason"].startswith("disconnected: the feed connection is disconnected (relay closed the socket); the node feed's delay is")
+    assert "catching up" not in down["reason"] and down["state"] == "BEHIND"
+    note = panels.as_of_note("book", down)
+    assert note.startswith("as of the node's book at ") and note.endswith(" s behind; the feed is disconnected") and "catching up" not in note
+    block = panels.node_delay(c, "HYPE", t * 10 ** 6)
+    assert block["catching_up"] is False and "catching_up_hold_ms" not in block and block["state"] == "BEHIND"
+    assert mf.catchup_hold_until_mono_ns is not None and mf.catchup_hold_until_mono_ns >= held       # kept for the resume
+    both = dict(st, connection="disconnected", reason="disconnected: the feed connection is disconnected; " + st["reason"])
+    both_note = panels.as_of_note("book", both)
+    assert both_note.startswith("catching up: the node's book at ") and both_note.endswith(" s behind and falling; the feed is disconnected")
+    c.on_connect(t + 100)
+    back = c.family_status("HYPE", "book", t + 200, (t + 200) * 10 ** 6)
+    assert back["catching_up"] is True and "connection" not in back and back["reason"].startswith("catching up:")
 
 
 def test_a_replay_that_ends_live_stays_catching_up_until_the_family_is_live():
@@ -361,17 +410,14 @@ def test_the_tab_drops_the_claim_on_the_served_hold_for_a_stale_family_and_the_d
     assert old["families"]["book"]["reason"] == delay_state(41_200, STALE_ST)[1], old["families"]["book"]["reason"]
     assert old["families"]["book"]["state"] == "STALE" and old["families"]["book"]["delay_ms"] == 41_200
     # a status without the field is held for 10 s
-    bare = {"market": {"node": {"live": {"families": {"book": _without_hold(STALE_ST)},
-                                         "delay": _without_hold(DELAY_BLOCK)}}}}
+    bare = {"market": {"node": {"live": {"families": {"book": _without_hold(STALE_ST)}, "delay": _without_hold(DELAY_BLOCK)}}}}
     kept = _age_shown(bare, 9.5)["market"]["node"]["live"]
     assert kept["families"]["book"]["catching_up"] is True and kept["delay"]["catching_up"] is True
     dropped = _age_shown(bare, 10.5)["market"]["node"]["live"]
     assert dropped["families"]["book"]["catching_up"] is False and dropped["delay"]["catching_up"] is False
     assert dropped["families"]["book"]["reason"] == delay_state(41_200, STALE_ST)[1]
-    behind = {"market": {"node": {"live": {"families": {"book": dict(_without_hold(STALE_ST), state="BEHIND",
-                                                                     delay_ms=15_000)},
-                                           "delay": dict(_without_hold(DELAY_BLOCK), state="BEHIND",
-                                                         delay_ms=15_000)}}}}
+    behind = {"market": {"node": {"live": {"families": {"book": _without_hold(dict(STALE_ST, state="BEHIND", delay_ms=15_000))},
+                                           "delay": _without_hold(dict(DELAY_BLOCK, state="BEHIND", delay_ms=15_000))}}}}
     assert _age_shown(behind, 9.5)["market"]["node"]["live"]["families"]["book"]["catching_up"] is True
     old = _age_shown(behind, 10.5)["market"]["node"]["live"]
     assert old["families"]["book"]["reason"] == delay_state(15_000, STALE_ST)[1], old["families"]["book"]["reason"]

@@ -228,11 +228,66 @@ def test_t2_a_lapse_to_delayed_relabels_and_a_lapse_to_stale_withholds():
 
 
 @needs_node
+def test_t2_a_field_shown_delayed_or_unverified_at_build_is_withheld_once_its_progress_stops():
+    """A field delayed (or clock-unverified) at build keeps its values on screen, so once its progress age passes its max
+    age on a held snapshot it is withheld as the tools withhold it (its entry moves from labelled to unavailable); its
+    source time is never re-judged (the label already says so); a watch price from that field is withheld with no
+    price_status. Compared with serving_public.age_market field by field (a review of Nov 25)."""
+    from hl_desk.serving_public import age_market
+    bf = dict(BOOK_FAST, status="delayed", values="shown", reason="source time is 31.0 s old (limit 5 s, clock bound 0.050 s): the feed is advancing but behind")
+    tr = dict(TRADES, status="delayed", values="shown", reason="source time is 70.0 s old (limit 65 s, clock bound 0.050 s): the feed is advancing but behind")
+    sf4 = {"field": "nSigFigs=4", "status": "unverified", "values": "shown", "progress_age_s": 1.0, "max_age_s": 15.0, "source_age_s": 19.99,
+           "source_max_age_s": 20.0, "clock_bound_s": 0.05, "reason": "source age 19.99 s is within the clock bound (0.050 s) of its 20 s limit"}
+    labelled = [{"field": f["field"], "status": f["status"], "reason": f["reason"]} for f in (bf, tr, sf4)]
+    bf_watch = dict(WATCH, price_from="book_fast", price_status="delayed", price_status_reason=bf["reason"])
+    m0 = dict(_public_market(), freshness={"trades": tr, "book_fast": bf, "book_sf4": sf4}, labelled=labelled, unavailable=[],
+              deck={"card": dict(CARD), "watch": dict(bf_watch)})
+    m0["book"] = dict(m0["book"], ladders={"nSigFigs=4": {"bids": [[1, 2]], "asks": [[3, 4]], "freshness": sf4}})
+    payload = {"served": {"latest": True, "age_s": 0.0}, "market": m0,
+               "deck": {"HYPE": {"trades_freshness": dict(tr), "book_fast_freshness": dict(bf), "card": dict(CARD, market="HYPE"), "watch": dict(bf_watch)}}}
+    same = _age_shown(payload, 5.0)["market"]                                  # within the allowance: as built, ages advanced
+    assert {k: f["status"] for k, f in same["freshness"].items()} == {"trades": "delayed", "book_fast": "delayed", "book_sf4": "unverified"}
+    assert same["deck"]["watch"]["price"] == 100.0 and same["deck"]["watch"]["price_status"] == "delayed" and same["labelled"] == labelled
+    out = _age_shown(payload, 31.0)
+    late = out["market"]
+    fr = late["freshness"]
+    # book_fast: no progress for 31.2 s (max 3 s) and nSigFigs=4: 32.0 s (max 15 s) read stale, withheld, out of labelled;
+    # trades: 31.5 s < 60 s, still delayed with its build-time reason (never re-judged on its source time)
+    assert fr["book_fast"]["status"] == "stale" and fr["book_fast"]["values"] == "withheld"
+    assert fr["book_fast"]["reason"] == "no progress for 31.2 s (max 3 s); no new snapshot for 31 s"
+    assert fr["book_sf4"]["status"] == "stale" and fr["book_sf4"]["values"] == "withheld"
+    assert fr["trades"] == dict(tr, aged_by_s=31.0, progress_age_s=31.5, source_age_s=71.0)
+    assert late["book"]["top"]["best_bid"]["value"] is None and late["book"]["top"]["best_bid"]["reason"].startswith("book_fast stale: no progress for 31.2 s")
+    assert late["book"]["ladders"]["nSigFigs=4"] == {"reason": "nSigFigs=4 stale: no progress for 32.0 s (max 15 s); no new snapshot for 31 s"}
+    assert [l["field"] for l in late["labelled"]] == ["trades"] and sorted(u["field"] for u in late["unavailable"]) == ["book_fast", "nSigFigs=4"]
+    w = late["deck"]["watch"]
+    assert w["price"] is None and w["price_reason"].startswith("book_fast stale:") and "price_status" not in w and "price_status_reason" not in w
+    hype = out["deck"]["HYPE"]
+    assert hype["watch"]["price"] is None and "price_status" not in hype["watch"] and hype["trades_freshness"]["status"] == "delayed"
+    assert hype["book_fast_freshness"]["status"] == "stale" and hype["card"] == dict(CARD, market="HYPE")
+    # the served tools' rule, field by field
+    py = age_market(m0, 31.0, "no new snapshot for 31 s")
+    assert {k: v["status"] for k, v in py["freshness"].items()} == {k: v["status"] for k, v in fr.items()}
+    assert {k: v["values"] for k, v in py["freshness"].items()} == {k: v["values"] for k, v in fr.items()}
+    assert [l["field"] for l in py["labelled"]] == [l["field"] for l in late["labelled"]]
+    assert sorted(u["field"] for u in py["unavailable"]) == sorted(u["field"] for u in late["unavailable"])
+    assert py["deck"]["watch"]["price"] is None and "price_status" not in py["deck"]["watch"]
+    # the one wording apart from the separator before the suffix (", " served, "; " on screen)
+    assert py["book"]["ladders"]["nSigFigs=4"]["reason"].replace(", no new snapshot", "; no new snapshot") == late["book"]["ladders"]["nSigFigs=4"]["reason"]
+    assert py["book"]["top"]["best_bid"]["value"] is None
+
+
+@needs_node
 def test_t2_the_context_lapse_uses_the_same_suffix():
     ctx = {"field": "activeAssetCtx", "status": "unverified", "progress_age_s": 1.0, "max_age_s": 20.0}
     m = {"market": "BTC", "freshness": {"ctx": ctx}, "context": {"mark": {"value": 1.0, "unit": "USD", "status": "unverified", "received_age_s": 1.0}}}
     out = _age_shown({"served": {"latest": True, "age_s": 0.0}, "market": m}, 31.0)["market"]
     assert out["context"]["mark"]["value"] is None and out["context"]["mark"]["reason"].endswith("(no progress for 32.0 s, max age 20 s); no new snapshot for 31 s")
+    # the context's own rule stands when its block carries values "shown" (1.5.0): ageMarket leaves ctx to ageContext
+    m2 = dict(m, freshness={"ctx": dict(ctx, values="shown")}, unavailable=[{"field": "activeAssetCtx", "status": "unverified", "reason": "x"}])
+    out2 = _age_shown({"served": {"latest": True, "age_s": 0.0}, "market": m2}, 31.0)["market"]
+    assert out2["context"]["mark"]["reason"] == out["context"]["mark"]["reason"] and out2["freshness"]["ctx"]["status"] == "unverified"
+    assert out2["unavailable"] == [{"field": "activeAssetCtx", "status": "unverified", "reason": out2["freshness"]["ctx"]["reason"]}]
 
 
 # --- T.4: the gate's limit wording ------------------------------------------------------------------------
@@ -287,6 +342,12 @@ def test_t6_the_updated_blocks_pin_their_constants_and_words():
     assert '"no new snapshot for "' in age and '"no new snapshot for "' in val and '"; no new snapshot for "' in _component("lateNote")
     assert "catching_up_hold_ms" in age and "screen_lag_ms" in age and "labelled" in age and "price_status" in age
     assert 'reason: l[1] + "; " + when' in age and '" s); " + when : null' in age
+    # the lapse gate (a review of Nov 25): every shown field on its progress, a fresh one on its source time, ctx apart
+    assert 'const shown = f.values === undefined ? f.status === "fresh" : f.values === "shown";' in age
+    assert 'if (f.status !== "fresh") return null;' in age and 'if (k === "ctx") return;' in age
+    assert 'values: l[0] === "delayed" ? "shown" : "withheld"' in age
+    assert "delete o.price_status; delete o.price_status_reason;" in age
+    assert 'f.status !== "fresh" || !screenLag' not in age
     for gone in ("ageS > 3", "after 3 s", "Snapshot on screen: ", "while on screen", "check the plugin's Start/Stop"):
         assert gone not in APP, gone
     assert "the fast book's 3 s" in age                                        # the true sentence stays

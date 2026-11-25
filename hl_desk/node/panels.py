@@ -53,11 +53,12 @@ def as_of_note(label: str, st: dict | None) -> str | None:
     if not has_d:
         return st.get("reason")
     when = f" at {iso_ms(t)}" if isinstance(t, int) and not isinstance(t, bool) else ""
+    gone = "; the feed is disconnected" if str(st.get("reason") or "").startswith("disconnected:") else ""
     if st.get("catching_up"):
         # A feed replaying what it buffered (a fresh connection, a reconnect) is loading, not lagging (the owner, Nov 11):
-        # the time is still named, the verb is "catching up" and the figure is the delay, which is falling.
-        return f"catching up: the node's {label}{when}, {d / 1000:.1f} s behind and falling"
-    gone = "; the feed is disconnected" if str(st.get("reason") or "").startswith("disconnected:") else ""
+        # the time is still named, the verb is "catching up" and the figure is the delay, which is falling. The build never
+        # claims it while the connection is down; a copy that says both names the drop too.
+        return f"catching up: the node's {label}{when}, {d / 1000:.1f} s behind and falling{gone}"
     sm = st.get("silent_ms")
     quiet = (f"; the feed has been silent for {sm / 1000:.1f} s" if isinstance(sm, (int, float)) and not isinstance(sm, bool) else "")
     return f"as of the node's {label}{when}, {d / 1000:.1f} s behind{gone}{quiet}"
@@ -367,8 +368,9 @@ def node_delay(client, market: str, now_mono_ns=None, demand: dict | None = None
     """The node feed's delay for the market on screen (the tab's counter): the latest watermark's age averaged over
     the last 5 s plus the clock-skew correction (clock_skew_ms), its current value, and the state it gives (LIVE,
     BEHIND as "delayed", STALE; never UNKNOWN). Before the first timed watermark it isn't available: measuring while
-    the market's first valid family is within the measuring window, else waiting for the first watermark (loading
-    while the connection is expected to deliver one; or, after a gap, for the next one). A silent feed (no watermark
+    the market's first valid family is within the measuring window, then a plainly missing watermark (no_watermark_ms,
+    as the family says it); before any family is valid, waiting for the first watermark (loading while the connection
+    is expected to deliver one; or, after a gap, for the next one). A silent feed (no watermark
     past the silence threshold while connected) is said as such (silent_ms); the catching-up claim carries its hold's
     remainder (catching_up_hold_ms). A replay has no delay: it runs on its own clock."""
     from .client import delay_state
@@ -380,16 +382,25 @@ def node_delay(client, market: str, now_mono_ns=None, demand: dict | None = None
     mf = client.markets.get(market)
     now = time.monotonic_ns() if now_mono_ns is None else now_mono_ns
     if d.get("delay_ms") is None:
-        measuring = (mf is not None and mf.first_valid_mono_ns is not None
-                     and (now - mf.first_valid_mono_ns) / 1e6 <= client._measuring_max_ms())
-        if measuring:
+        valid_for = None if mf is None or mf.first_valid_mono_ns is None else (now - mf.first_valid_mono_ns) / 1e6
+        if valid_for is not None and valid_for <= client._measuring_max_ms():
             out["measuring"] = True
             out["reason"] = "measuring the delay: no timed watermark from this source yet"
-        elif out["reason"] == "waiting for the first watermark from this source" and client._expecting_data(demand):
-            out["loading"] = True            # the first snapshot is expected; never after a gap
+        elif out["reason"] == "waiting for the first watermark from this source":
+            if valid_for is None:
+                if client._expecting_data(demand):
+                    out["loading"] = True        # the first snapshot is expected; never after a gap
+            else:
+                # The measuring window has passed with a family valid and still no watermark: said plainly, as the
+                # family says it (no_watermark_ms), never as loading under a ladder that is on screen (a review of Nov 25).
+                out["no_watermark_ms"] = round(valid_for)
+                out["reason"] = (f"no timed watermark from this source for {valid_for / 1000:.1f} s since its first "
+                                 f"family became valid")
     if "catching_up" in d:
-        # The claim rides only with a BEHIND or STALE state (as on the families), with its hold's remainder.
-        out["catching_up"] = bool(d["catching_up"]) and state in ("BEHIND", "STALE")
+        # The claim rides only with a BEHIND or STALE state (as on the families), with its hold's remainder, and never
+        # while the connection isn't up: nothing replays on a dropped connection (the owner's hold is left for the resume).
+        out["catching_up"] = (bool(d["catching_up"]) and state in ("BEHIND", "STALE")
+                              and client.connection.get("state") in ("connected", "never connected"))
         if out["catching_up"]:
             out["catching_up_hold_ms"] = d["catching_up_hold_ms"]
         else:
@@ -566,7 +577,8 @@ def ladder(mf, client, trig_status: dict | None = None, levels: int = LADDER_LEV
     # age), every row says so with the reason, never 0 (which would read as no waiting interest).
     tst = trig_status or {"state": "INVALID", "reason": "trigger state not given"}
     stops_ok = mf.triggers is not None and usable(tst)     # a late trigger family fills the column, labelled (Kevin, Nov 10)
-    stops_na = None if stops_ok else {"available": False, "reason": f"triggers {tst['state']}: {tst.get('reason')}"}
+    stops_na = None if stops_ok else {"available": False, "reason": f"triggers {_state_word(tst)}: {tst.get('reason')}",
+                                      **_loading(tst)}
     now = mf.block_time_ms
     since = (now or 0) - CHANGE_WINDOW_MS
     recent = book.changes_since(since)

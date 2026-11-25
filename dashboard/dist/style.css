@@ -830,12 +830,20 @@
   font-variant-numeric: tabular-nums; color: var(--hd-text); }
 .hd-delaybar-state { display: inline-block; min-width: 7em; }
 .hd-delaybar-sub { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; color: var(--hd-muted); }
+/* the plugin's reason beside "measuring" or "loading" keeps that tone (declared after the muted default, so it wins) */
+.hd-delaybar-sub.hd-late { color: var(--hd-text-2); }
+.hd-delaybar-sub.hd-tone-text-info { color: #C9D6FF; }
 .hd-delaybar-note { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; }
 
 /* node status strip */
 .hd-nodestrip { padding: 8px 14px; display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; color: var(--hd-text-2); overflow: visible; border-left: 3px solid var(--hd-violet); }
 .hd-nodestrip-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .hd-nodestrip .hd-delaybar { padding: 0; height: auto; min-height: 22px; } /* the delay counter, inside the strip since Nov 9 */
+/* Inside the strip the aging note ("no new snapshot for N s; what it means") wraps onto its own line under the delay row, so
+   what the renderer means is readable without a hover (the bar's one-line rule stays elsewhere); an empty note takes no room. */
+.hd-nodestrip .hd-delaybar { flex-wrap: wrap; }
+.hd-nodestrip .hd-delaybar-note { flex: 1 1 100%; min-width: 0; text-align: left; white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.35; }
+.hd-nodestrip .hd-delaybar-note:empty { display: none; }
 .hd-nodestrip-why { font-family: var(--hd-mono); font-weight: 600; white-space: normal; }
 
 /* a panel built on an invalid (or crossed) node book */

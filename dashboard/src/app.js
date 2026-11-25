@@ -1084,7 +1084,7 @@
       if (!nodeOn) return "needs node mode";
       const part = k === "stops" ? (node.stops && node.stops.available === false ? node.stops : (node.stops && node.stops.map)) : node.thinning;
       if (!part) return "not in this snapshot";
-      if (part.available === false) return "withheld: " + (part.reason || "no reason given");
+      if (part.available === false) return (part.loading === true ? "loading: " : "withheld: ") + (part.reason || "no reason given");
       return null;
     };
     const chart = g(m, "chart") || {};
@@ -1139,7 +1139,7 @@
       if (!nodeOn) return "needs node mode";
       if (fromRoute && !(cd && cd.state === "ok")) return cd && cd.state === "error" ? "no " + iv + " candles: " + cd.error : null;
       if (!flowSrc) return fromRoute ? "not in the plugin's candles answer" : "not in this snapshot";
-      if (flowSrc.available === false) return "withheld: " + (flowSrc.reason || "no reason given");
+      if (flowSrc.available === false) return (flowSrc.loading === true ? "loading: " : "withheld: ") + (flowSrc.reason || "no reason given");
       return null;
     };
 
@@ -1485,7 +1485,7 @@
     if (lateNum(x.screen_lag_ms)) return "no new snapshot";
     if (lateNum(x.silent_ms)) return "feed silent";
     if (lateNum(x.delay_ms)) return x.catching_up ? "catching up" : "delayed";
-    return x.measuring ? "measuring" : "stale";
+    return x.measuring ? "measuring" : (state === "BEHIND" ? "delayed" : "stale");
   }
   function lateHead(name, state, f) {
     if (!state) return name + ": state not in snapshot";
@@ -1521,10 +1521,12 @@
     // This page has stopped receiving snapshots (screen_lag_ms, set on screen past the allowance): the line dates the
     // figures and says so; the node isn't the one behind.
     if (isNum(f.screen_lag_ms)) return "as of the node's " + (what || "book") + " at " + at + "; no new snapshot for " + Math.round(f.screen_lag_ms / 1000) + " s";
-    // A feed replaying what it buffered (a fresh connection, a reconnect) is loading, not lagging (Nov 11).
-    if (f.catching_up) return "catching up: the node's " + (what || "book") + " at " + at + ", " + left + " behind and falling";
+    const feed = conn && conn !== "connected" ? " (feed " + conn + ")" : "";
+    // A feed replaying what it buffered (a fresh connection, a reconnect) is loading, not lagging (Nov 11); the plugin never
+    // claims it while the connection is down, and a copy that says both names the drop too.
+    if (f.catching_up) return "catching up: the node's " + (what || "book") + " at " + at + ", " + left + " behind and falling" + feed;
     return "as of the node's " + (what || "book") + " at " + at + ", " + left + " behind" +
-      (isNum(f.silent_ms) ? " (feed silent " + lateFigure(f.silent_ms) + ")" : "") + (conn && conn !== "connected" ? " (feed " + conn + ")" : "");
+      (isNum(f.silent_ms) ? " (feed silent " + lateFigure(f.silent_ms) + ")" : "") + feed;
   }
   function LateLine(props) {
     const fam = props.fam || "book";
@@ -1873,7 +1875,7 @@
 
   function stopsTitle(st, label) {
     if (!st) return label + "\nno next level is shown after this one, so there is no range to count";
-    if (st.available === false) return label + "\nunavailable: " + (st.reason || "trigger state not usable");
+    if (st.available === false) return label + "\n" + (st.loading === true ? "loading: " : "unavailable: ") + (st.reason || "trigger state not usable");
     return label + "\n" + qi(st.orders) + " orders, " + (st.sz === null ? "stated size unknown" : qz(st.sz) + " stated size" +
       (st.sz_lower_bound ? " (a lower bound)" : "")) +
       (st.unknown_size_orders ? "; " + qi(st.unknown_size_orders) + " of the orders have no stated size (whole-position TP/SL)" : "");
@@ -1881,7 +1883,7 @@
 
   function stopsCell(st) {
     if (!st) return h(Unavailable, { reason: "no next level shown after this one, so there is no range to count", compact: true });
-    if (st.available === false) return h(Unavailable, { reason: st.reason || "trigger state not usable", compact: true });
+    if (st.available === false) return h(Unavailable, { reason: st.reason || "trigger state not usable", compact: true, loading: st.loading === true });
     if (!isNum(st.orders)) return missing();
     if (st.orders === 0) return h("span", { className: "hd-dim" }, "0");
     return h(Fragment, null, intf(st.orders), h("span", { className: "hd-dim" }, " \u00b7 "),
@@ -3209,7 +3211,7 @@
     }
     if (s.available !== true) {
       return h("div", { className: "hd-wsplit", "data-node-hook": "wallet-activity-split" }, head,
-        h(Unavailable, { reason: s.reason || "unavailable, and no reason was given", block: true }));
+        h(Unavailable, { reason: s.reason || "unavailable, and no reason was given", loading: s.loading === true, block: true }));
     }
     const ws = s.wallets || {};
     const order = [];
@@ -3342,7 +3344,7 @@
         ab.population ? h("div", { className: "hd-dim hd-small" }, ab.population) : null);
     }
     if (ab.available === false) {
-      return h(Fragment, null, head, h(Unavailable, { reason: ab.reason || reasonOf(ab.new_long), block: true }));
+      return h(Fragment, null, head, h(Unavailable, { reason: ab.reason || reasonOf(ab.new_long), loading: ab.loading === true, block: true }));
     }
     if (props.nodeCfg && props.cardIncomplete) {
       return h(Fragment, null, h("div", { className: "hd-bucket-head" }, h(Badge, { kind: "node" }, "NODE \u00b7 node fills"), " activity buckets"),
@@ -3373,7 +3375,7 @@
       h("span", { className: "hd-dim" }, (na.stream || "node fills") + ", " + (na.window_label || "the burst's window") +
         (isNum(w.start_ms) && isNum(w.end_ms) ? " (" + hms(w.start_ms) + "\u2013" + hms(w.end_ms) + " UTC)" : "") + ": "),
       na.available === true ? h(BucketSide, { ab: na, side: side })
-        : h(Unavailable, { reason: na.reason || reasonOf(na[BUCKET_SIDES[side].keys[0][0]]) }),
+        : h(Unavailable, { reason: na.reason || reasonOf(na[BUCKET_SIDES[side].keys[0][0]]), loading: na.loading === true }),
       na.available === true && na.population ? h("div", { className: "hd-dim hd-small" }, na.population) : null);
   }
 
@@ -4548,6 +4550,20 @@
       h(Fragment, null, imbBar(imb), isNum(imb) ? h("b", { className: imb > 0 ? "hd-bid" : (imb < 0 ? "hd-ask" : "") }, (imb > 0 ? "+" : "") + num(imb, 2, 2))
         : h("span", { className: "hd-dim" }, f.imbalance_reason || f.reason || "no trades")), title);
   }
+  // The watch price's freshness label (deck.watch.price_status: set by the plugin when the price's field was delayed or
+  // clock-unverified at build, and by the screen's re-judge when it lapses to delayed): a status dot beside the price in the
+  // field's tone, and the status with its reason first in the price's hover. Nothing when the field is fresh (no status is
+  // sent then), and nothing beside a withheld price (it carries no status).
+  function priceTitle(w) {
+    const status = w && typeof w.price_status === "string" ? w.price_status + ": " + (w.price_status_reason || "") + " \u00b7 " : "";
+    return status + ((w && (w.price_label || w.price_reason)) || "");
+  }
+  function priceDot(w) {
+    if (!w || typeof w.price_status !== "string") return null;
+    return h("span", { className: "hd-sdot hd-tone-" + (STATUS_TONE[w.price_status] || "info"), role: "img",
+      "aria-label": "price " + w.price_status, title: w.price_status + ": " + (w.price_status_reason || "") });
+  }
+
   function WatchRow(props) {
     const w = props.w;
     const name = props.name;
@@ -4566,7 +4582,8 @@
       onKeyDown: function (e) { if (e.key === "Enter" || e.key === " ") props.onSelect(); } },
       h("div", { className: "hd-whead" },
         h("span", { className: "hd-wsym" }, name),
-        h("span", { className: "hd-num hd-wpx", title: w.price_label || w.price_reason || "" }, isNum(w.price) ? px(w.price) : h("span", { className: "hd-dim" }, w.price_reason ? "price unavailable" : "")),
+        h("span", { className: "hd-num hd-wpx", title: priceTitle(w) }, isNum(w.price) ? px(w.price) : h("span", { className: "hd-dim" }, w.price_reason ? "price unavailable" : "")),
+        priceDot(w),
         v ? h("span", { className: "hd-chip hd-tone-" + (WATCH_TONE[v.tone] || "dim"), title: v.rule || "" }, v.label)
           : h("span", { className: "hd-chip hd-tone-dim", title: w.verdict_reason || "" }, "no verdict"),
         h("span", { className: "hd-wwhy" }, v ? v.text : (w.verdict_reason || ""))),
@@ -4601,7 +4618,8 @@
       onKeyDown: function (e) { if (e.key === "Enter" || e.key === " ") props.onSelect(); },
       title: "show " + props.name + " in full" },
       h("span", { className: "hd-wsym" }, props.name),
-      h("span", { className: "hd-num hd-wpx" }, w && isNum(w.price) ? px(w.price) : h("span", { className: "hd-dim" }, w ? "price unavailable" : "no watch block")),
+      h("span", { className: "hd-num hd-wpx", title: priceTitle(w) }, w && isNum(w.price) ? px(w.price) : h("span", { className: "hd-dim" }, w ? "price unavailable" : "no watch block")),
+      priceDot(w),
       v ? h("span", { className: "hd-chip hd-tone-" + (WATCH_TONE[v.tone] || "dim"), title: v.rule || "" }, v.label)
         : h("span", { className: "hd-chip hd-tone-dim", title: (w && w.verdict_reason) || "" }, "no verdict"),
       h("span", { className: "hd-wwhy hd-wmini-why" }, v ? v.text : ((w && w.verdict_reason) || "")));
@@ -4853,11 +4871,18 @@
       });
       return o;
     };
+    // A lapse on screen, as hl_desk/serving_public.lapse judges one at serving: any field whose values are shown (values
+    // "shown"; on an older snapshot without the key, a fresh one) lapses to stale once its progress age passes its max age;
+    // a field fresh at build lapses to delayed once its source age passes its source max age with the clock bound. A field
+    // shown delayed or unverified at build is never re-judged on its source time: its label already says so.
     function lapse(f) {
-      if (!f || f.status !== "fresh" || !screenLag) return null;
+      if (!f || !screenLag) return null;
+      const shown = f.values === undefined ? f.status === "fresh" : f.values === "shown";
+      if (!shown) return null;
       if (NUM(f.progress_age_s) && NUM(f.max_age_s) && f.progress_age_s + ageS > f.max_age_s) {
         return ["stale", "no progress for " + (f.progress_age_s + ageS).toFixed(1) + " s (max " + f.max_age_s + " s)"];
       }
+      if (f.status !== "fresh") return null;
       const b = NUM(f.clock_bound_s) ? f.clock_bound_s : 0;
       if (NUM(f.source_age_s) && NUM(f.source_max_age_s) && f.source_age_s + ageS + b > f.source_max_age_s) {
         return ["delayed", "source time " + (f.source_age_s + ageS).toFixed(1) + " s old (max " + f.source_max_age_s +
@@ -4866,7 +4891,8 @@
       return null;
     }
     function agedFresh(f, l) {
-      const o = Object.assign({}, f, { status: l[0], reason: l[1] + "; " + when, aged_by_s: Math.round(ageS * 1000) / 1000 });
+      const o = Object.assign({}, f, { status: l[0], reason: l[1] + "; " + when, aged_by_s: Math.round(ageS * 1000) / 1000,
+        values: l[0] === "delayed" ? "shown" : "withheld" });
       ["progress_age_s", "source_age_s", "last_message_age_s"].forEach(function (a) {
         if (NUM(f[a])) o[a] = Math.round((f[a] + ageS) * 1000) / 1000;
       });
@@ -5015,6 +5041,7 @@
       const relabels = {};       // a lapse to delayed: the values stay, labelled (the owner's rule of Nov 24)
       const fr = Object.assign({}, fr0);
       Object.keys(fr0).forEach(function (k) {
+        if (k === "ctx") return;         // the context (values shown marked unverified) has its own rule: ageContext
         const l = lapse(fr0[k]);
         if (!l) return;
         fr[k] = agedFresh(fr0[k], l);
@@ -5033,8 +5060,15 @@
       const rk = Object.keys(relabels);
       if (!keys.length && !rk.length) return Object.assign({}, ms, { freshness: fr });
       const out = Object.assign({}, ms, { freshness: fr });
-      if (rk.length) out.labelled = (ms.labelled || []).concat(rk.map(function (k) { return { field: fr[k].field, status: fr[k].status, reason: fr[k].reason }; }));
-      if (keys.length) out.unavailable = (ms.unavailable || []).concat(keys.map(function (k) { return { field: fr[k].field, status: fr[k].status, reason: fr[k].reason }; }));
+      // As serving_public.age_market: a lapsed field's earlier entry (a field delayed or unverified at build sits in
+      // labelled) is replaced, never repeated: a relabel joins labelled, a withhold leaves it for unavailable.
+      const lapsedField = {}, withheldField = {};
+      rk.concat(keys).forEach(function (k) { lapsedField[fr[k].field] = true; });
+      keys.forEach(function (k) { withheldField[fr[k].field] = true; });
+      const entry = function (k) { return { field: fr[k].field, status: fr[k].status, reason: fr[k].reason }; };
+      const kept = function (list, drop) { return (list || []).filter(function (x) { return !(x && drop[x.field]); }); };
+      if (rk.length || ms.labelled) out.labelled = kept(ms.labelled, withheldField).concat(rk.map(entry));
+      if (keys.length || ms.unavailable) out.unavailable = kept(ms.unavailable, lapsedField).concat(keys.map(entry));
       const drop = {};
       const book = Object.assign({}, ms.book || {});
       if (withholds.book_fast) {
@@ -5133,6 +5167,7 @@
       const priceReason = (bk && w.price_from === "book_fast") ? bk : ((tr && w.price_from === "last_trade") ? tr : null);
       if (priceReason && w.price !== null && w.price !== undefined) {
         o.price = null; o.price_reason = priceReason; changed = true;
+        delete o.price_status; delete o.price_status_reason;      // a withheld price carries no label (hl_desk.watch.withhold)
         ["range_24h", "range_7d"].forEach(function (k) {
           const rg = o[k];
           if (rg && rg.state === "ready") o[k] = Object.assign({}, rg, { position_pct: null, position_reason: priceReason, outside: null, zone: null });
@@ -5666,6 +5701,8 @@
     const [lastOkAt, setLastOkAt] = useState(null);
     const [hidden, setHidden] = useState(typeof document !== "undefined" && document.hidden);
     const hiddenAtRef = useRef(0);   // when this tab was last hidden (ms; 0 never): read by the aging note's reading of why
+    const shownAtRef = useRef(0);    // when this tab last came back on screen (ms; 0 never)
+    const [sinceShown, setSinceShown] = useState(0);   // ms since then, re-judged with the snapshot on screen
     const [action, setAction] = useState(null);
     const [busy, setBusy] = useState(null);
     const [walletWin, setWalletWin] = useState("5m");
@@ -5767,6 +5804,7 @@
         if (s === null) return;
         const v = snapshotValidity(s.data, s.requestedPerf, performance.now(), LATEST_MAX_S);
         setAged(v.ok ? null : v.reason);
+        setSinceShown(shownAtRef.current ? Date.now() - shownAtRef.current : 0);
         // Re-age what is on screen: statuses and their ages as of now, in place (the layout doesn't move).
         setResp(ageShown(s.data, shownAge(s.data, s.requestedPerf)));
       }, 1000);
@@ -5786,6 +5824,8 @@
         // spacing). A quick alt-tab (under 30 s away) claims nothing, so two tabs on different markets in one
         // window don't move the full view back and forth with every return.
         if (hiddenAtRef.current && Date.now() - hiddenAtRef.current > 30000) chosen.current = true;
+        shownAtRef.current = Date.now();
+        setSinceShown(0);
         poll(true);
       }
       document.addEventListener("visibilitychange", onVis);
@@ -6067,9 +6107,11 @@
     const pollNote = pollErr && resp && aged ? "Last poll failed at " + localClock(pollErr.at) + " (local): " + pollErr.message +
       "; showing snapshot " + resp.snapshot_id + " (received " + localClock(lastOkAt) + " local)" : null;
     // What "no new snapshot for N s" means, from state the pure blocks don't have: polling pauses while this tab is
-    // hidden, so a hidden tab, or one back on screen with no snapshot received since it was hidden, reads AGED_PAUSED;
-    // otherwise the plugin is busy or this page's connection to it is interrupted (AGED_BUSY).
-    const agedWhy = aged && aged.indexOf("no new snapshot for ") === 0 ? ((hidden || (hiddenAtRef.current && lastOkAt < hiddenAtRef.current)) ? AGED_PAUSED : AGED_BUSY) : null;
+    // hidden, so a hidden tab reads AGED_PAUSED, and so does one just back on screen (under two polls) with no snapshot
+    // received since it was hidden, unless the route has already answered without a snapshot (gap) or failed (pollErr),
+    // which no pause explains; otherwise the plugin is busy or this page's connection to it is interrupted (AGED_BUSY).
+    const paused = !!(hidden || (hiddenAtRef.current && lastOkAt < hiddenAtRef.current && !pollErr && !gap && sinceShown < 2 * POLL_MS));
+    const agedWhy = aged && aged.indexOf("no new snapshot for ") === 0 ? (paused ? AGED_PAUSED : AGED_BUSY) : null;
     return h("div", { className: "hd-root" },
       h(Banners, { resp: resp, noSnap: noSnap, gap: gap, pollErr: pollErr, lastOkAt: lastOkAt, hidden: hidden,
         moves: moves, onDismissMoves: dismissMoves, soundLocked: soundLocked && soundMode !== "off" }),

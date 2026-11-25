@@ -176,7 +176,8 @@ def test_measuring_expires_into_no_watermark():
     v = panels.market_view(c, SP, OPTS, late, late * MS)
     assert v["ladder"]["bids"] and v["ladder"]["freshness"] == "STALE" and v["ladder"]["as_of_note"] == st["reason"]
     d = panels.node_delay(c, SP, late * MS)
-    assert d["available"] is False and "measuring" not in d and d["reason"] == "waiting for the first watermark from this source"
+    assert d["available"] is False and "measuring" not in d and "loading" not in d
+    assert abs(d["no_watermark_ms"] - 2_001) <= 1 and d["reason"] == "no timed watermark from this source for 2.0 s since its first family became valid"
     # a sequence gap: the depth line that follows re-validates depth; past the window the block names the gap
     depth = next(m for _, m in ms if m["kind"] == "depth")
     c.on_line(depth, late, late * MS)                            # seq 4 after seq 2: a gap, then depth valid again
@@ -263,6 +264,41 @@ def test_a_window_of_well_clocked_lines_clears_the_label(surfaces):
     assert c.skew["suspected"] is False and c.skew["bad"] is False and c.skew["behind_ms"] == 0
     assert st["clock_skew_ms"] is None and st["delay_ms"] == c.delay(SP, t * MS)["delay_ms"]
     assert plugin.mgr.status()["live"]["skew"]["note"] is None
+
+
+def test_one_line_after_a_silence_never_clears_a_suspected_skew(surfaces):
+    """Skewed lines, 60 s of quiet, then one heartbeat whose offset reads +5 s (a buffered line on a clock still 2.5 s
+    behind): the window holds that one sample, so the skew stands (suspected, behind_ms, the family's clock_skew_ms and its
+    corrected delay unchanged; the judgement keeps the evidence it rests on, so the status note still says how old it is);
+    five well-clocked lines a second apart still don't fill the window, a window of them clears it, as A.5 says."""
+    plugin = surfaces([SP])
+    c, _, now = _skewed(plugin)
+    skew_ms = c.skew["behind_ms"]
+    before = dict(c.skew)
+    later = now + 60_000
+    hb = lambda t, off: c.on_line({"v": 2, "control": "heartbeat", "epoch": c.epoch, "session": c.session, "pub_ms": t - off}, t, t * MS)
+    hb(later, 5_000)
+    assert c.skew["suspected"] is True and c.skew["bad"] is True and c.skew["behind_ms"] == skew_ms == 2_400
+    assert c.skew["last_offset_ms"] == 5_000 and c.skew["samples"] == before["samples"] and c.skew["last_sample_mono_ns"] == before["last_sample_mono_ns"]
+    st = c.family_status(SP, "book", later, later * MS)
+    assert st["clock_skew_ms"] == skew_ms and st["delay_ms"] == c.delay(SP, later * MS)["delay_ms"] + skew_ms
+    for k in range(1, 6):
+        hb(later + k * 1_000, 30)
+    assert c.skew["suspected"] is True and c.skew["behind_ms"] == skew_ms and c.skew["samples"] == before["samples"]
+    for k in range(6, 11):
+        hb(later + k * 1_000, 30)
+    assert c.skew["suspected"] is False and c.skew["bad"] is False and c.skew["behind_ms"] == 0 and c.skew["samples"] == 11
+    st = c.family_status(SP, "book", later + 10_000, (later + 10_000) * MS)
+    assert st["clock_skew_ms"] is None
+    # a line that shows the skew again is judged at once, whatever the window holds; a skew judged on that single line is
+    # provisional, so once it has left the window the next well-clocked line re-judges it (only a judgement that rested on
+    # several lines is held)
+    c2, _, now2 = _skewed(surfaces([SP]))
+    hb2 = lambda t, off: c2.on_line({"v": 2, "control": "heartbeat", "epoch": c2.epoch, "session": c2.session, "pub_ms": t - off}, t, t * MS)
+    hb2(now2 + 60_000, -3_100)
+    assert c2.skew["suspected"] is True and c2.skew["behind_ms"] == 3_100 and c2.skew["samples"] == 1
+    hb2(now2 + 70_500, 30)
+    assert c2.skew["suspected"] is False and c2.skew["behind_ms"] == 0 and c2.skew["samples"] == 1
 
 
 def test_a_clock_ahead_is_not_a_skew(surfaces):
@@ -357,7 +393,10 @@ def test_public_delayed_values_are_shown_labelled(monkeypatch):
     m = snap["markets"]["BTC"]
     f = m["freshness"]["book_fast"]
     assert f["status"] == "delayed" and f["values"] == "shown" and f["feed_advancing"] is True
-    assert f["field"] == "l2Book fast (5 levels)" and f["reason"].endswith("the feed is advancing but behind")
+    assert f["field"] == "l2Book fast (5 levels)"
+    # under a configured bound (the tests' fixed 50 ms) the plugin can't rule out a clock ahead either: the reason says so
+    assert f["reason"].endswith("the feed is advancing but behind, or this machine's clock is ahead of the venue's by more than its configured bound")
+    assert f["clock_bound_basis"] == "configured clock_error_bound_ms"
     assert m["book"]["top"]["best_bid"]["value"] == 100.0 and m["book"]["ladder"]["bids"]
     assert m["freshness"]["book_full"]["status"] == "delayed" and m["freshness"]["book_full"]["values"] == "shown"
     assert not [u for u in m["unavailable"] if u["field"] in (f["field"], m["freshness"]["book_full"]["field"])]
@@ -369,6 +408,10 @@ def test_public_delayed_values_are_shown_labelled(monkeypatch):
     assert f2["status"] == "delayed" and f2["clock_bound_basis"] == clock.ASSUMED_WSL_BASIS
     assert f2["reason"].endswith("the feed is advancing but behind, or this machine's clock is ahead of the venue's by more than its assumed bound")
     assert snap2["markets"]["BTC"]["book"]["top"]["best_bid"]["value"] == 100.0
+    # only the kernel's bound (NTP-synchronized) vouches for the clock: the reason then names the feed alone
+    monkeypatch.setattr(clock, "os_bound", lambda: (0.05, "kernel maximum clock error (adjtimex maxerror, NTP-synchronized)"))
+    f3 = _hour_ahead_desk(clock_bound_s=None)[1]["markets"]["BTC"]["freshness"]["book_fast"]
+    assert f3["status"] == "delayed" and f3["reason"].endswith("the feed is advancing but behind")
     # the hour-behind backlog, advancing once a second
     hour = 3_600_000
     desk = make_desk()
@@ -400,6 +443,19 @@ def test_public_delayed_values_are_shown_labelled(monkeypatch):
     assert status["markets"]["BTC"]["labelled"] == m["labelled"] and status["markets"]["BTC"]["unavailable"] == m["unavailable"]
     watch = json.loads(tools.run_tool("hl_watch", {"market": "BTC"}, rt))
     assert json.dumps(watch).count('"price_status": "delayed"') >= 1
+    # served once the fast book's progress has lapsed (its max age passed, the trades' not): the price is withheld and
+    # carries no label, in age_market and through hl_watch alike (a review of Nov 25)
+    bf, tr_f = fr["book_fast"], fr["trades"]
+    age = bf["max_age_s"] - bf["progress_age_s"] + 0.5
+    assert tr_f["progress_age_s"] + age < tr_f["max_age_s"]
+    aged = age_market(m, age, SERVED)
+    assert aged["freshness"]["book_fast"]["status"] == "stale" and aged["freshness"]["trades"]["status"] == "delayed"
+    aw = aged["deck"]["watch"]
+    assert aw["price"] is None and aw["price_reason"].startswith(f"{bf['field']} stale:")
+    assert "price_status" not in aw and "price_status_reason" not in aw
+    late_rt = SnapRT(dict(snap, served={"latest": True, "age_s": age}))
+    late_watch = json.loads(tools.run_tool("hl_watch", {"market": "BTC"}, late_rt))["markets"]["BTC"]["watch"]
+    assert late_watch["price"] is None and "price_status" not in late_watch and "price_status_reason" not in late_watch
 
 
 def test_public_clock_relationship_failures_are_shown_labelled(monkeypatch):
@@ -536,6 +592,7 @@ def _forget_clock():
     (5, 0x0040, 500_000, True, (0.5, clock.ASSUMED_WSL_BASIS)),       # TIME_ERROR on WSL
     (0, 0x0040, 500_000, False, (1.0, clock.ASSUMED_UNSYNC_BASIS)),   # STA_UNSYNC elsewhere
     (0, 0, 123_456, True, (0.123456, "kernel maximum clock error (adjtimex maxerror, NTP-synchronized)")),
+    (-1, 0, 123_456, False, (None, "the clock error bound couldn't be read: adjtimex failed (errno ")),   # a failed call assumes nothing
 ])
 def test_assumed_bounds_for_wsl_and_unsynchronized_linux(monkeypatch, state, status, maxerror_us, wsl, expected):
     monkeypatch.setattr(sys, "platform", "linux")
@@ -549,6 +606,11 @@ def test_assumed_bounds_for_wsl_and_unsynchronized_linux(monkeypatch, state, sta
     monkeypatch.setattr(clock, "_libc", Libc)
     _forget_clock()
     try:
+        if expected[0] is None:
+            got = clock.os_bound()
+            assert got[0] is None and got[1].startswith(expected[1]) and "assumed" not in got[1], got
+            assert clock.ClockBound(None).get() == got
+            return
         assert clock.os_bound() == expected
         assert clock.ClockBound(None).get() == expected
         if expected[0] in (0.5, 1.0):
@@ -670,7 +732,30 @@ def test_the_schema_and_docs_say_so():
     for word in ('"no new snapshot for N s"', 'relabelled "delayed"', "Start/Stop buttons at the top of the page"):
         assert word in screen, word
     assert "check the plugin's Start/Stop on the Desk" not in readme
+    # the review of Nov 25: the tab re-judges every shown field, the install comment matches Hermes's consent step
+    assert "is withheld on screen while the tools relabel it" not in readme and "re-judges fields that were fresh when the snapshot was built" not in readme
+    assert "re-judges a held snapshot as the tools do at serving" in readme and "values that lapse to stale turn unavailable in place" in readme
+    assert "Besides that, the two files it reads outside its data" in readme
+    assert "installs its one dependency during enable, no prompt" not in readme and "--yes-deps" in readme
+    assert "shown as DELAYED" not in formula and "shown as 'delayed' with the figure" in formula
+    for word in ("last_watermark_age_ms", "current_ms", "covered_ms", "no_watermark_ms", "ahead_note", "last_sample_age_ms",
+                 "re-ages a LIVE block only", "never made while the connection isn't up", "refilled with well-clocked lines"):
+        assert word in formula, word
+    assert "last_watermark_age_ms" in new[0]
+    also = [c for c in s["changes"] if c.startswith("1.6.0 also (a review of Nov 25")]
+    assert len(also) == 1 and "price_status" in also[0] and "no_watermark_ms" in also[0]
+    assert "feed_advancing" in s["freshness"]["block"] and "'withheld'" in s["freshness"]["block"]
+    assert "a field shown delayed or unverified at build is withheld once its progress age passes its max age, as served_latest does" in tab
+    assert "the connection block, node_status.live.connection, as well" in tab and "every status whose values it shows is re-judged" in tab
+    assert "every valid family's status" in next(c for c in s["changes"] if c.startswith("1.5.0 (decision of Nov 24"))
+    skill = skills["skills/hyperliquid-commentary/SKILL.md"]
+    assert "a late family without `connection` is behind, never disconnected" in skill and "means the feed is down" not in skill
+    assert "shown as DELAYED" not in skill and 'shown as "delayed" with the figure' in skill
     snap_doc = texts["docs/SNAPSHOT.md"]
+    assert "shown as DELAYED" not in snap_doc and "(INVALID or UNKNOWN)" not in snap_doc
+    for word in ("refused?", "no_watermark_ms?", "silent_ms?", "triggers loading: no snapshot yet", "a BEHIND or STALE block is served as judged",
+                 "since its first family became valid", "the tab shows the status as a dot beside the price", "never claimed while the connection isn't up"):
+        assert word in snap_doc, word
     for word in ("catching_up_hold_ms", "silent_ms", "last_line_age_ms", "screen_lag_ms", "book loading:"):
         assert word in snap_doc, word
     assert "re-judges it only after 30 s on screen (the screen allowance, Nov 10); tools re-judge" not in snap_doc
@@ -747,6 +832,36 @@ def test_a_dropped_connection_is_named_on_every_family():
     assert plain["state"] == "STALE" and not plain["reason"].startswith("disconnected:") and plain["reason"].endswith(", by the time this was served")
 
 
+# --- A.16 -----------------------------------------------------------------------------------------------------------
+
+def test_every_served_node_key_is_documented():
+    """Every key of a real market view's delay and connection blocks and of its family statuses (the first frame, a
+    healthy feed, a silent one, a disconnected one) is named in the schema's node.family_state text or in
+    docs/SNAPSHOT.md, so no served field goes undocumented; the fields a review found missing are in the schema itself."""
+    s = schema.load()
+    fam_text = s["metrics"]["node.family_state"]["formula"] + s["metrics"]["node.family_state"]["completeness_rule"]
+    doc = (ROOT / "docs" / "SNAPSHOT.md").read_text(encoding="utf-8")
+    c1, _, start = _fresh()
+    views = [panels.market_view(c1, SP, OPTS, start + 1, (start + 1) * MS)]
+    c2 = client(cfg=PROD)
+    c2.on_connect(0)
+    _, now = _feed_sp(c2, 400)
+    views.append(panels.market_view(c2, SP, OPTS, now, now * MS))
+    views.append(panels.market_view(c2, SP, OPTS, now + 35_000, (now + 35_000) * MS))          # a silent feed
+    c2.on_disconnect("relay closed the socket", now + 36_000)
+    views.append(panels.market_view(c2, SP, OPTS, now + 37_000, (now + 37_000) * MS))          # a dropped connection
+    keys = set()
+    for v in views:
+        keys |= set(v["delay"]) | set(v["connection"])
+        for st in v["families"].values():
+            keys |= set(st)
+    undocumented = sorted(k for k in keys if k not in fam_text and k not in doc)
+    assert not undocumented, undocumented
+    for k in ("last_watermark_age_ms", "current_ms", "covered_ms", "silent_ms", "connection", "loading"):
+        assert k in keys and k in fam_text, k
+    assert "last_line_age_ms" in keys and "last_line_age_ms" in doc                 # the connection block's field, in the snapshot contract
+
+
 # --- B.1: a silent feed -----------------------------------------------------------------------------------------------------------
 
 def test_a_silent_feed_is_said_as_silent_not_as_a_node_behind():
@@ -785,6 +900,19 @@ def test_a_silent_feed_is_said_as_silent_not_as_a_node_behind():
     assert note.endswith(f"; the feed has been silent for {st['silent_ms'] / 1000:.1f} s")
     check_late(v["ladder"], v["families"]["book"], "book")
     assert v["connection"]["state"] == "connected" and v["connection"]["last_line_age_ms"] == 35_000
+    # the served copy keeps the silent words: a BEHIND or STALE delay block isn't re-aged (only a LIVE one is, as a LIVE
+    # family), so the block, the family and the ladder's note say the same on the copy a tool serves 2 s later
+    from hl_desk.node import serving
+    aged = serving.aged_view(v, 2_000)
+    assert aged["delay"]["reason"].startswith("feed silent:") and aged["delay"]["silent_ms"] == v["delay"]["silent_ms"]
+    assert aged["delay"]["delay_ms"] == v["delay"]["delay_ms"] and "aged_by_ms" not in aged["delay"] and aged["delay"]["state"] == "STALE"
+    assert aged["families"]["book"]["reason"].startswith("feed silent:") and aged["ladder"]["as_of_note"] == note
+    copy = serving.age_snapshot_for_serving({"served": {"latest": True, "age_s": 2.0}, "markets": {SP: {"node": {"live": v}}}})
+    assert copy["markets"][SP]["node"]["live"]["delay"] == v["delay"]
+    live_v = panels.market_view(c, SP, OPTS, now, now * MS)
+    assert live_v["delay"]["state"] == "LIVE"
+    live_aged = serving.aged_view(live_v, 12_000)["delay"]
+    assert live_aged["state"] == "BEHIND" and live_aged["delay_ms"] == live_v["delay"]["delay_ms"] + 12_000 and live_aged["aged_by_ms"] == 12_000
     # a session heartbeat: a line of some kind arrives, the node's data still doesn't
     t = now + 36_000
     c.on_line({"v": 2, "control": "heartbeat", "epoch": c.epoch, "session": c.session, "pub_ms": t - 30}, t, t * MS)
@@ -877,6 +1005,13 @@ def test_an_awaited_snapshot_reads_loading_and_a_fault_does_not():
     assert st["state"] == "STALE" and st["measuring"] is True and "loading" not in st
     v = panels.market_view(c, SP, OPTS, t0 + 1_000, (t0 + 1_000) * MS)
     assert v["ladder"]["bids"] and "loading" not in v["ladder"] and v["stops"]["reason"] == "triggers loading: no snapshot yet"
+    # the ladder's stops column (one vocabulary, C8): the reason names the family with the word loading and every row's
+    # cell carries the flag; a fault reads INVALID without it
+    assert v["ladder"]["stops_available"] is False and v["ladder"]["stops_reason"] == "triggers loading: no snapshot yet"
+    assert v["ladder"]["bids"][0]["stops_to_next_level"] == {"available": False, "reason": "triggers loading: no snapshot yet", "loading": True}
+    fault = panels.ladder(c.markets[SP], c, {"state": "INVALID", "reason": "sequence gap: expected 10, got 12"})
+    assert fault["stops_reason"] == "triggers INVALID: sequence gap: expected 10, got 12"
+    assert fault["bids"][0]["stops_to_next_level"] == {"available": False, "reason": "triggers INVALID: sequence gap: expected 10, got 12"}
     # a gap: the depth line (seq 4 after seq 2) invalidates the market; nothing reads loading after it
     late = t0 + 2_001
     c.on_line(next(m for _, m in ms if m["kind"] == "depth"), late, late * MS)

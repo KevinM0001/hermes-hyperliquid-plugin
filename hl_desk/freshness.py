@@ -152,9 +152,11 @@ class FieldTracker:
             return "unverified", (f"source time is {-est:.1f} s ahead of local time, beyond the clock bound "
                                   f"({bound:.3f} s): this machine's clock is at least {-est:.1f} s behind the venue's")
         if est - bound > self.source_max_age_s:
-            # Under an assumed bound the other cause can't be ruled out: a clock ahead of the venue's by more than it.
-            other = (", or this machine's clock is ahead of the venue's by more than its assumed bound"
-                     if str(basis).startswith("assumed") else "")
+            # Unless the kernel vouches for the clock (NTP-synchronized) the other cause can't be ruled out: a clock
+            # ahead of the venue's by more than its assumed or configured bound.
+            other = ("" if str(basis).startswith("kernel") else
+                     ", or this machine's clock is ahead of the venue's by more than its "
+                     + ("assumed" if str(basis).startswith("assumed") else "configured") + " bound")
             return "delayed", (f"source time is {est:.1f} s old (limit {self.source_max_age_s} s, clock bound "
                                f"{bound:.3f} s): the feed is advancing but behind" + other)
         if est + bound > self.source_max_age_s:

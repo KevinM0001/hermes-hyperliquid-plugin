@@ -34,6 +34,9 @@ LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 MIN_SWITCH_INTERVAL_S = 15.0
 USER_SWITCH_INTERVAL_S = 2.5
 DEMAND_CHECK_S = 0.25
+# The relay loop's first passes after a start: a tab's first poll (once a second) hasn't had time to register its panel,
+# so the connection isn't declared paused before this has elapsed ("never connected" reads loading meanwhile).
+START_GRACE_S = 4 * DEMAND_CHECK_S
 IDLE_REASON = ("node data paused: no node panel is on screen and nothing else needs it; it resumes from a fresh snapshot "
                "when one is shown")
 # The idle state's reason while a node panel is on screen again (the demand says so at the build): the feed connects
@@ -350,10 +353,19 @@ async def run_relay(client, url: str, demand, stop: asyncio.Event, key: str | No
         client.connection = {"state": "not configured", "since_wall_ms": None, "reason": bad}
         return
     backoff = 1.0
+    started = time.monotonic()
     while not stop.is_set():
         asked_at = clock()                           # the reference time of the connect (see _relay_session)
         want, _ = demand.decide(asked_at)
         if want is None:
+            if client.connection.get("state") == "never connected" and time.monotonic() - started < START_GRACE_S:
+                # The first passes after a start: the first snapshot would otherwise say "no node panel is on screen"
+                # under a panel whose tab hasn't polled yet (a review of Nov 25). The idle rule applies after the grace.
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=DEMAND_CHECK_S)
+                except asyncio.TimeoutError:
+                    pass
+                continue
             if client.connection.get("state") != "idle":
                 if client.epoch is not None or client.markets:
                     client.reset("node data paused (nothing used it)")

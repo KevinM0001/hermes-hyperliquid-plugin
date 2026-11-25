@@ -283,7 +283,7 @@ def test_node_data_flows_only_while_a_panel_is_on_screen_and_switches_with_the_m
             c = client(relay.url)
             stop = asyncio.Event()
             task = asyncio.create_task(run_relay(c, relay.url, d, stop))
-            await asyncio.sleep(0.6)
+            await asyncio.sleep(1.3)                                            # past the start grace (START_GRACE_S)
             assert relay.requests == 0 and c.connection["state"] == "idle"      # nothing on screen: no connection
 
             d.panel("BTC")
@@ -311,6 +311,29 @@ def test_node_data_flows_only_while_a_panel_is_on_screen_and_switches_with_the_m
             assert await _until(lambda: len(relay.handshakes) == 2)
             assert relay.handshakes[1] == {"v": 2, "markets": ["HYPE", "HYPE.owner_pos"], "execs": MARKETS,
                                            "start": "snapshot"}
+            stop.set()
+            await task
+    asyncio.run(run())
+
+
+def test_the_relay_loop_declares_the_feed_paused_only_after_the_start_grace():
+    """The loop's first passes after a start: with nothing on screen the connection stays "never connected" (an awaited
+    snapshot reads loading) for START_GRACE_S, so the first snapshot never says "no node panel is on screen" under a panel
+    whose tab hasn't polled yet (a review of Nov 25); then idle with the paused reason, as before."""
+    assert transport.START_GRACE_S == 4 * transport.DEMAND_CHECK_S == 1.0
+
+    async def run():
+        async with RelayStandIn() as relay:
+            d = Demand(MARKETS, linger_s=1.0, grace_s=0.3)
+            c = client(relay.url)
+            stop = asyncio.Event()
+            task = asyncio.create_task(run_relay(c, relay.url, d, stop))
+            await asyncio.sleep(0.5)
+            assert c.connection["state"] == "never connected" and c._expecting_data() is True and relay.requests == 0
+            assert c.family_status("BTC", "book", 1, 10 ** 6) == {"state": "INVALID", "reason": "no data for this market from this source yet", "loading": True}
+            assert await _until(lambda: c.connection["state"] == "idle", timeout=2.0)
+            assert c.connection["reason"] == IDLE_REASON and relay.requests == 0 and c._expecting_data() is False
+            assert "loading" not in c.family_status("BTC", "book", 1, 10 ** 6)
             stop.set()
             await task
     asyncio.run(run())
@@ -390,7 +413,10 @@ def test_a_tool_call_subscribes_on_demand_and_releases_after_answering():
             await asyncio.sleep(0.5)
             assert relay.requests == 0                       # no panel, no alerts: nothing subscribed
             view = m.views(int(time.time() * 1000), time.monotonic_ns())["BTC"]["live"]
-            assert view["available"] is False and view["reason"] == IDLE_REASON
+            assert view["available"] is False and view["loading"] is True      # inside the start grace: awaited, not paused
+            await asyncio.sleep(0.9)                                            # past START_GRACE_S: paused, as before
+            view = m.views(int(time.time() * 1000), time.monotonic_ns())["BTC"]["live"]
+            assert view["available"] is False and view["reason"] == IDLE_REASON and "loading" not in view
             lease = m.lease("HYPE")
             assert lease["via"] == "a subscription of its own"
             assert await _until(lambda: relay.handshakes)
