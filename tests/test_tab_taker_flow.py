@@ -32,8 +32,8 @@ def _age_shown(payload: dict, age_s: float) -> dict:
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the tab's pure function")
 def test_the_tab_ages_the_15s_bars_freshness_and_keeps_the_bars(surfaces):
     """The tab's own aging (ageShown) treats chart.taker_flow as the backend does: on screen past the allowance the
-    flow family it was built on reads BEHIND with the delay counted up, the bars stay; within the allowance the state
-    is as served with the age counted."""
+    flow family it was built on reads STALE under "no new snapshot for N s" with the delay counted up (screen_lag_ms), the
+    bars stay; within the allowance the state is as served with the age counted."""
     plugin = surfaces([SP])
     plugin.desk.collector = {"state": "connected", "note": "offline test feed"}
     c = plugin.attach(client(cfg={"delayed_after_ms": 2_000, "stale_after_ms": 4_000}))
@@ -52,7 +52,7 @@ def test_the_tab_ages_the_15s_bars_freshness_and_keeps_the_bars(surfaces):
     soon = _age_shown(payload, 5.0)["market"]["chart"]["taker_flow"]
     assert soon["freshness"]["state"] == "LIVE" and soon["freshness"]["aged_by_ms"] == 5_000 and soon["bars"] == tf0["bars"]
     late = _age_shown(payload, 31.0)["market"]["chart"]["taker_flow"]     # 31 s past the 4 s stale limit
-    assert late["freshness"]["state"] == "STALE" and "while on screen" in late["freshness"]["reason"]
+    assert late["freshness"]["state"] == "STALE" and late["freshness"]["reason"].startswith("no new snapshot for 31 s") and late["freshness"]["screen_lag_ms"] == 31000
     assert late["bars"] == tf0["bars"] and late["available"] is True
     assert late["freshness"]["state"] == _age_shown(payload, 31.0)["market"]["node"]["live"]["families"]["flow"]["state"]
 

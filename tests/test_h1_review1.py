@@ -141,7 +141,7 @@ def test_b2_the_tab_withholds_lapsed_values_in_place(surfaces):
         assert same["market"]["flow"]["values"]["volume"]["value"] is not None
     late = _age_shown(payload, 31.0)["market"]                                # past the allowance: re-judged
     fr = late["freshness"]
-    assert fr["book_fast"]["status"] == "stale" and "while on screen" in fr["book_fast"]["reason"]
+    assert fr["book_fast"]["status"] == "stale" and "; no new snapshot for 31 s" in fr["book_fast"]["reason"]
     assert late["book"]["top"]["best_bid"]["value"] is None and "stale" in late["book"]["top"]["best_bid"]["reason"]
     assert not [ln for ln in late["chart"]["price_lines"] if ln["kind"] in ("best_bid", "best_ask")]
     assert fr["book_full"]["status"] == "stale" and late["book"]["ladder"]["bids"] == []
@@ -151,7 +151,7 @@ def test_b2_the_tab_withholds_lapsed_values_in_place(surfaces):
     assert late["deck"]["card"]["regime"]["value"] is None
     assert all(p["buyers"] is None and p["reason"] for p in late["wallets"].values())
     # the backend's serving rule gives the same statuses and withheld top of book at the same age
-    py = age_market(m0, 31.0, "while on screen")
+    py = age_market(m0, 31.0, "no new snapshot for 31 s")
     assert {k: v["status"] for k, v in py["freshness"].items()} == {k: v["status"] for k, v in fr.items()}
     assert py["book"]["top"]["best_bid"]["value"] is None and py["book"]["ladder"]["bids"] == late["book"]["ladder"]["bids"]
     assert [ln["kind"] for ln in py["chart"]["price_lines"]] == [ln["kind"] for ln in late["chart"]["price_lines"]]

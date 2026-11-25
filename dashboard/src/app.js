@@ -197,7 +197,9 @@
   }
 
   // "unavailable" plus the reason. compact puts the reason in the tooltip only, for places where
-  // the same reason is already written once nearby.
+  // the same reason is already written once nearby. A block whose snapshot is expected says "loading" (the plugin's
+  // flag, release 1.1.0) in the info tone, not "unavailable"; when the plugin's reason already names the family with
+  // that word ("book loading: no snapshot yet") the reason stands alone.
   function Unavailable(props) {
     const reason = String(props.reason);
     if (reason.indexOf("needs node mode") === 0) {
@@ -207,11 +209,13 @@
         props.compact || !rest ? null : h("span", { className: "hd-na-why" }, ": " + rest));
     }
     // A value that only needs time ("window incomplete: needs 90 s after the segment start ...") is warming up,
-    // not unavailable: the first 90 s after a start say so in one word (Kevin, Nov 10), the reason in the tooltip.
-    const word = reason.indexOf("window incomplete") === 0 ? "warming up" : "unavailable";
-    return h("span", { className: cx("hd-na", props.block && "hd-na-block"), title: reason },
-      word,
-      props.compact ? null : h("span", { className: "hd-na-why" }, ": " + reason));
+    // not unavailable: the first 90 s after a start say so in one word (the owner, Nov 10), the reason in the tooltip.
+    const loading = props.loading === true;
+    const own = loading && /^[a-z ]+ loading: /.test(reason);
+    const word = loading ? "loading" : reason.indexOf("window incomplete") === 0 ? "warming up" : "unavailable";
+    return h("span", { className: cx("hd-na", loading && "hd-na-loading", props.block && "hd-na-block"), title: reason },
+      own ? reason : word,
+      own || props.compact ? null : h("span", { className: "hd-na-why" }, ": " + reason));
   }
 
   // A field missing from a row the snapshot did send (should not happen; said, not blanked).
@@ -595,7 +599,11 @@
     const c = props.collector || {};
     const state = c.state || "disconnected";          // no state known: nothing is flowing to the tab
     const tone = state === "connected" ? "ok" : (state === "stopped" || state === "disconnected" ? "bad" : "warn");
-    // One control for the state (Kevin, Nov 10): Start while stopped; small Stop and Restart links once it runs.
+    // This page has stopped receiving snapshots (aged opens "no new snapshot for"): the line is dated as of the snapshot
+    // on screen in its hover, with what the lag means (agedWhy), its dot takes the late tone and the mode badge is left
+    // out, since neither the state nor the mode is current.
+    const lagged = typeof props.aged === "string" && props.aged.indexOf("no new snapshot for ") === 0;
+    // One control for the state (the owner, Nov 10): Start while stopped; small Stop and Restart links once it runs.
     const running = state === "connected" || state === "connecting" || state === "warming_up";
     const actions = running ? [["stop", "Stop"], ["restart", "Restart"]] : [["start", "Start"]];
     const a = props.action;
@@ -605,15 +613,15 @@
       const act = g(body, "result", "action");
       const ok = a.error ? false : (act ? act.ok : body.ok);
       const text = a.error || (act ? act.message : (body.error || "no message"));
-      // Inline, on the collector's own line (Kevin, Nov 10): a second line pushed the Start button off centre.
+      // Inline, on the collector's own line (the owner, Nov 10): a second line pushed the Start button off centre.
       result = h("span", { className: cx("hd-collector-res", ok ? "hd-tone-text-ok" : "hd-tone-text-bad"),
         title: a.action + ": " + text + (act && act.at ? " (" + hms(act.at) + " UTC)" : "") },
         " \u00b7 " + a.action + ": " + text);
     }
     return h("div", { className: "hd-collector", "aria-label": "Data feed" },
-      h("div", { className: "hd-collector-line" },
-        props.mode ? h(ModeBadge, { mode: props.mode, title: props.modeTitle }) : null,
-        h("span", { className: "hd-sdot hd-tone-" + tone, "aria-hidden": "true" }),
+      h("div", { className: "hd-collector-line", title: lagged ? "as of the snapshot on screen; " + props.aged + (props.agedWhy ? "; " + props.agedWhy : "") : undefined },
+        props.mode && !lagged ? h(ModeBadge, { mode: props.mode, title: props.modeTitle }) : null,
+        h("span", { className: "hd-sdot hd-tone-" + (lagged ? "late" : tone), "aria-hidden": "true" }),
         "Data feed ", h("b", null, feedWord(state)),
         isNum(c.conn) ? " \u00b7 conn #" + c.conn : null,
         isNum(c.reconnects) ? " \u00b7 reconnects " + intf(c.reconnects) : null,
@@ -715,7 +723,7 @@
           }) : h("span", { className: "hd-dim" }, "no markets in the snapshot")),
         h("div", { className: "hd-head-right" },
           h(CollectorBox, { collector: collector, busy: props.busy, action: props.action, onControl: props.onControl,
-            mode: r ? r.mode : null, modeTitle: prov.source }),
+            mode: r ? r.mode : null, modeTitle: prov.source, aged: props.aged, agedWhy: props.agedWhy }),
           props.onSound ? h(SoundControl, { mode: props.soundMode, customOk: props.customOk, customReason: props.customReason,
             clipState: props.clipState, unlocked: props.soundUnlocked, onPick: props.onSound }) : null,
           r && shown ? h(AskButton, { question: askQuestion("market", shown, r.snapshot_id) }) : null)),
@@ -1434,11 +1442,15 @@
 
   // <pure:lateLabel> One phrase per node family state (release 1.1.0, the owner's rule: delayed data is shown in the
   // normal tone with a quiet label; dim is for absent data). lateLabel gives the panel chip's phrase, lateWord the
-  // node strip's bare word (the figure sits in its own field there), lateTone the tone. LIVE, REPLAY and UNKNOWN
-  // (reserved) are their own token; INVALID reads "loading" (info) while the first snapshot is awaited and INVALID
-  // (bad) otherwise; BEHIND and STALE read "delayed <d>", "catching up, <d> behind" while the feed replays what it
-  // buffered, "measuring delay" before the first timed watermark, "stale: no watermark for N s" after that, else
-  // "delayed" / "stale"; a family status carrying the feed connection's state appends ", feed <state>". The block
+  // node strip's bare word (the figure sits in its own field there), lateHead the tooltip's first line, lateTone the
+  // tone. LIVE, REPLAY and UNKNOWN (reserved) are their own token; INVALID reads "loading" (info) while the plugin
+  // flags the family's snapshot as expected (loading) and INVALID (bad) otherwise; BEHIND and STALE read, first match
+  // first: "no new snapshot for N s" when this page has stopped receiving snapshots (screen_lag_ms, set on screen past
+  // the allowance), "feed silent <s>" when the connection is up but no watermark has arrived for over the silence
+  // threshold (silent_ms), "catching up, <d> behind" while the feed replays what it buffered, "delayed <d>",
+  // "measuring delay" before the first timed watermark, "stale: no watermark for N s" after that, else "delayed" /
+  // "stale"; a family status carrying the feed connection's state appends ", feed <state>" (INVALID included).
+  // lateHead appends the data's state in brackets when the word differs from it ("book: delayed (STALE)"). The block
   // reads FAMILY_TONE (declared above) and nothing else, so the test can run it under node.
   function lateNum(v) { return typeof v === "number" && isFinite(v); }
   function latePad(n) { return (n < 10 ? "0" : "") + n; }
@@ -1448,19 +1460,18 @@
     if (s < 3600) return Math.floor(s / 60) + "m " + latePad(Math.floor(s % 60)) + "s";
     return Math.floor(s / 3600) + "h " + latePad(Math.floor((s % 3600) / 60)) + "m";
   }
-  function lateLoading(state, f) {
-    return state === "INVALID" && !!f && typeof f.reason === "string" &&
-      (f.reason.indexOf("no snapshot yet") === 0 || f.reason.indexOf("no data for this market from this source yet") === 0 || f.reason.indexOf("partition replaced") === 0);
-  }
+  function lateLoading(state, f) { return state === "INVALID" && !!f && f.loading === true; }
   function lateFeed(f) { return f && typeof f.connection === "string" && f.connection !== "connected" ? ", feed " + f.connection : ""; }
   function lateLabel(state, f) {
     if (!state) return "?";
-    if (state === "INVALID") return lateLoading(state, f) ? "loading" : "INVALID";
+    if (state === "INVALID") return (lateLoading(state, f) ? "loading" : "INVALID") + lateFeed(f);
     if (state === "LIVE") return "LIVE" + lateFeed(f);
     if (state !== "BEHIND" && state !== "STALE") return state;
     const x = f || {};
     let t;
-    if (lateNum(x.delay_ms)) t = x.catching_up ? "catching up, " + lateFigure(x.delay_ms) + " behind" : "delayed " + lateFigure(x.delay_ms);
+    if (lateNum(x.screen_lag_ms)) t = "no new snapshot for " + Math.round(x.screen_lag_ms / 1000) + " s";
+    else if (lateNum(x.silent_ms)) t = "feed silent " + lateFigure(x.silent_ms);
+    else if (lateNum(x.delay_ms)) t = x.catching_up ? "catching up, " + lateFigure(x.delay_ms) + " behind" : "delayed " + lateFigure(x.delay_ms);
     else if (x.measuring) t = "measuring delay";
     else if (lateNum(x.no_watermark_ms)) t = "stale: no watermark for " + Math.round(x.no_watermark_ms / 1000) + " s";
     else t = state === "BEHIND" ? "delayed" : "stale";
@@ -1468,10 +1479,18 @@
   }
   function lateWord(state, f) {
     if (!state) return "?";
+    if (state === "INVALID") return lateLoading(state, f) ? "loading" : "INVALID";
     if (state !== "BEHIND" && state !== "STALE") return state;
     const x = f || {};
+    if (lateNum(x.screen_lag_ms)) return "no new snapshot";
+    if (lateNum(x.silent_ms)) return "feed silent";
     if (lateNum(x.delay_ms)) return x.catching_up ? "catching up" : "delayed";
     return x.measuring ? "measuring" : "stale";
+  }
+  function lateHead(name, state, f) {
+    if (!state) return name + ": state not in snapshot";
+    const w = lateWord(state, f);
+    return name + ": " + w + (w.toUpperCase() !== state ? " (" + state + ")" : "");
   }
   function lateTone(state, f) { return lateLoading(state, f) ? "info" : (FAMILY_TONE[state] || "dim"); }
   // </pure:lateLabel>
@@ -1481,7 +1500,17 @@
   // STALE read "delayed <d>" (or "catching up, <d> behind") in the panel's own colour, the figure inside the label and
   // counting up as the snapshot ages; the muted tone is for absent data only. Where a node panel implies the present
   // (the book's depth, the walls, the stop map, the fills), a late family says "as of the node's book at <block time>,
-  // <delay> behind" (the wording of Nov 10), and only when it carries a figure to say it with.
+  // <delay> behind" (the wording of Nov 10), and only when it carries a figure to say it with; a silent feed adds
+  // "(feed silent <s>)", and a page that has stopped receiving snapshots dates the figures and says "no new snapshot
+  // for N s" instead of a lag the node doesn't have.
+  // What the on-screen aging says (the owner's rule): a page that has stopped receiving snapshots keeps its values
+  // under the label "no new snapshot for N s". SCREEN_LAG_NOTE is the as-of line's tooltip then (the same sentence the
+  // ageShown block writes into the re-judged reasons; the two copies must stay identical). AGED_PAUSED and AGED_BUSY are
+  // the renderer's reading of what the lag means, from state the pure blocks don't have (whether this tab was hidden),
+  // shown after the aging note in the node strip, the provenance row and the header's data-feed line.
+  const SCREEN_LAG_NOTE = "the dashboard has not received a new snapshot since this one; its values stay shown with this label";
+  const AGED_PAUSED = "polling was paused while this tab was in the background; a new snapshot is on its way";
+  const AGED_BUSY = "the plugin is busy or this page's connection to it is interrupted; it recovers by itself; if it persists, use the Start/Stop buttons at the top of the page";
   function lateNote(v, fam, what) {
     const f = g(v, "families", fam);
     if (!f || (f.state !== "BEHIND" && f.state !== "STALE")) return null;
@@ -1489,13 +1518,20 @@
     const conn = g(v, "connection", "state");
     const at = isNum(f.watermark_block_time_ms) ? hms(f.watermark_block_time_ms) + "Z" : "its last block";
     const left = f.delay_ms >= 60000 ? dur(f.delay_ms) : (f.delay_ms / 1000).toFixed(0) + " s";
+    // This page has stopped receiving snapshots (screen_lag_ms, set on screen past the allowance): the line dates the
+    // figures and says so; the node isn't the one behind.
+    if (isNum(f.screen_lag_ms)) return "as of the node's " + (what || "book") + " at " + at + "; no new snapshot for " + Math.round(f.screen_lag_ms / 1000) + " s";
     // A feed replaying what it buffered (a fresh connection, a reconnect) is loading, not lagging (Nov 11).
     if (f.catching_up) return "catching up: the node's " + (what || "book") + " at " + at + ", " + left + " behind and falling";
-    return "as of the node's " + (what || "book") + " at " + at + ", " + left + " behind" + (conn && conn !== "connected" ? " (feed " + conn + ")" : "");
+    return "as of the node's " + (what || "book") + " at " + at + ", " + left + " behind" +
+      (isNum(f.silent_ms) ? " (feed silent " + lateFigure(f.silent_ms) + ")" : "") + (conn && conn !== "connected" ? " (feed " + conn + ")" : "");
   }
   function LateLine(props) {
-    const t = lateNote(props.v, props.fam || "book", props.what);
-    return t ? h("span", { className: "hd-late", title: "the figures are the node's at this block time; the node feed can run behind the chain, especially in busy sessions" }, t) : null;
+    const fam = props.fam || "book";
+    const t = lateNote(props.v, fam, props.what);
+    if (!t) return null;
+    const lag = isNum(g(props.v, "families", fam, "screen_lag_ms"));
+    return h("span", { className: "hd-late", title: lag ? SCREEN_LAG_NOTE : "the figures are the node's at this block time; the node feed can run behind the chain, especially in busy sessions" }, t);
   }
   function famLabel(s, f) { return lateLabel(s, f); }
   function famOk(f) { return !!f && (f.state === "LIVE" || f.state === "REPLAY"); }
@@ -1574,7 +1610,7 @@
   function bandPct(a) { return Array.isArray(a) && a.length === 2 ? qp(a[0], 1) + "\u2013" + qp(a[1], 1) + "%" : "band not in snapshot"; }
 
   function famTitle(name, f) {
-    const out = [name + ": " + (f.state || "state not in snapshot")];
+    const out = [lateHead(name, f.state, f)];
     if (f.reason) out.push("reason: " + f.reason);
     if (isNum(f.watermark_block)) out.push("watermark block " + f.watermark_block);
     if (isNum(f.watermark_block_time_ms)) out.push("watermark block time " + dateTime(f.watermark_block_time_ms));
@@ -1583,6 +1619,8 @@
     if (isNum(f.source_age_ms)) out.push("source block age " + dur(f.source_age_ms));
     if (isNum(f.clock_skew_ms)) out.push("clock skew " + (f.clock_skew_ms / 1000).toFixed(1) + " s (counted in the delay)");
     if (f.measuring) out.push("measuring the delay before the first timed watermark");
+    if (isNum(f.silent_ms)) out.push("no watermark received for " + secs(f.silent_ms / 1000) + " while connected");
+    if (isNum(f.screen_lag_ms)) out.push("the snapshot on screen is about " + secs(f.screen_lag_ms / 1000) + " old and nothing newer has arrived");
     if (typeof f.connection === "string") out.push("feed connection: " + f.connection);
     return out.join("\n");
   }
@@ -1602,11 +1640,14 @@
   }
 
   // The reasons of families that aren't LIVE or REPLAY, written out (not only on hover). A late family with a figure,
-  // or one measuring its delay, is skipped: its chip and the as-of line carry it (release 1.1.0).
+  // one measuring its delay, one whose feed is silent or one shown under "no new snapshot" is skipped: its chip and the
+  // as-of line carry it (release 1.1.0).
   function FamNotes(props) {
     const fams = props.fams || {};
     const list = (props.names || NODE_FAMILIES).filter(function (n) {
-      return fams[n] && !famOk(fams[n]) && !((fams[n].state === "BEHIND" || fams[n].state === "STALE") && (isNum(fams[n].delay_ms) || fams[n].measuring));
+      const f = fams[n];
+      const st = f && f.state;
+      return f && !famOk(f) && !((st === "BEHIND" || st === "STALE") && (isNum(f.delay_ms) || f.measuring || isNum(f.screen_lag_ms) || isNum(f.silent_ms)));
     });
     if (!list.length) return null;
     // Families with the same state and reason are written once, named together.
@@ -1624,35 +1665,38 @@
     }));
   }
 
+  // The node mode badge only when it isn't LIVE (the rule the public Prov follows), so "LIVE" never sits beside a late chip.
   function NodeProv(props) {
     const p = g(props.v, "provenance") || {};
     return h(Fragment, null,
-      h(ModeBadge, { mode: p.mode || "UNKNOWN", title: streamLabel(p.stream) }),
+      p.mode && p.mode !== "LIVE" ? h(ModeBadge, { mode: p.mode, title: streamLabel(p.stream) }) : null,
       h(Badge, { kind: "node", title: (props.what ? props.what + " \u00b7 " : "") + (p.stream ? streamLabel(p.stream) : "node feed") }, "NODE"));
   }
 
-  // A node panel's status row: its families' states, then source, producer epoch and replay session.
+  // A node panel's status row: its families' states, then source, the mode (only when it isn't LIVE), producer epoch
+  // and replay session.
   function NodeStatus(props) {
     const v = props.v || {};
     const p = v.provenance || {};
     return h(Fragment, null,
       h(FamChips, { fams: v.families, names: props.fams }),
       h("span", { className: "hd-prov-item", title: p.stream ? streamLabel(p.stream) : undefined },
-        (p.source || "source not in snapshot") + " \u00b7 " + (p.mode || "mode not in snapshot") +
+        (p.source || "source not in snapshot") + (p.mode ? (p.mode !== "LIVE" ? " \u00b7 " + p.mode : "") : " \u00b7 mode not in snapshot") +
         " \u00b7 epoch " + (p.epoch !== null && p.epoch !== undefined ? p.epoch : "none yet") +
         (p.replay_session ? " \u00b7 replay session " + shortId(p.replay_session) : "")),
       props.extra || null);
   }
 
-  // A panel built on the node book: INVALID (or the book family's state) with the book's reason, or null when valid.
+  // A panel built on the node book: "loading" (info) while the book family's snapshot is expected (the plugin's flag),
+  // INVALID with the book's reason otherwise, or null when valid.
   function bookInvalid(v) {
     const b = v.book;
     if (!b) return h(Unavailable, { reason: "the node book's validity isn't in this snapshot", block: true });
     if (b.valid === true) return null;
-    const st = g(v, "families", "book", "state");
-    const tag = b.crossed || !st || st === "LIVE" || st === "REPLAY" ? "INVALID" : famLabel(st, g(v, "families", "book"));
+    const bf = g(v, "families", "book");
+    if (bf && bf.loading === true) return h(Unavailable, { reason: b.reason || "the node book is loading", loading: true, block: true });
     return h("div", { className: "hd-invalid", role: "status" },
-      h("span", { className: "hd-invalid-tag" }, tag), " ",
+      h("span", { className: "hd-invalid-tag" }, "INVALID"), " ",
       b.reason || "the node book isn't valid, and no reason was given",
       b.crossed ? h("div", { className: "hd-small hd-dim" },
         (isNum(b.crossed.since_block_time_ms) ? "crossed at block time " + dateTime(b.crossed.since_block_time_ms) + "; " : "") +
@@ -1662,59 +1706,75 @@
   // Why a node panel can't show values (null when it can).
   function nodeGate(v, part, onBook) {
     if (!v) return h(Unavailable, { reason: "no node view in this snapshot", block: true });
-    if (v.available === false) return h(Unavailable, { reason: v.reason || "node view unavailable, and no reason was given", block: true });
+    if (v.available === false) return h(Unavailable, { reason: v.reason || "node view unavailable, and no reason was given", loading: v.loading === true, block: true });
     if (onBook) {
       const inv = bookInvalid(v);
       if (inv) return inv;
     }
     const x = v[part];
     if (!x) return h(Unavailable, { reason: part + " not in this snapshot", block: true });
-    if (x.available === false) return h(Unavailable, { reason: x.reason || "unavailable, and no reason was given", block: true });
+    if (x.available === false) return h(Unavailable, { reason: x.reason || "unavailable, and no reason was given", loading: x.loading === true, block: true });
     return null;
   }
 
   // ---- node status strip (connection and delay)
 
   // The node feed's delay for the market on screen: the age of the latest watermark averaged over the last 5 s, from
-  // each snapshot (about once a second), with the state it gives. In the node strip since Nov 9 (Kevin; from Nov 8 it
-  // was a row of its own under the summary); the aging and failed-poll notes it carried are on the header's snapshot
-  // line now. A delay never blanks the page: the next snapshot replaces the one on screen in place.
-  // Since Kevin's review of Nov 11 the strip shows the figure and its chip only: what the delay is (the watermark's
+  // each snapshot (about once a second), with the state it gives. In the node strip since Nov 9 (the owner; from Nov 8
+  // it was a row of its own under the summary). A delay never blanks the page: the next snapshot replaces the one on
+  // screen in place.
+  // Since the owner's review of Nov 11 the strip shows the figure and its chip only: what the delay is (the watermark's
   // age, the averaging window, the delayed and stale limits, as served) sits on the chip's hover and, in words, in
   // the page's bottom legend; nothing is written out on the card.
-  // The chip's hover (release 1.1.0): what the delay is, the limits that label it, that late data stays on screen,
-  // the clock-skew correction when one is counted, and the connection's "clock ahead" note when the plugin set one.
+  // The chip's hover (release 1.1.0): what the delay is, the limits that label it (each part only when the block
+  // carries it, never a "?"), that late data stays on screen, the clock-skew correction when one is counted, and the
+  // connection's "clock ahead" note when the plugin set one.
   function delayNote(d, skew) {
-    const s = function (ms) { return isNum(ms) ? (ms / 1000) + " s" : "?"; };
-    return "the age of the node feed's latest watermark (the feed's marker that everything through block N at time T has been sent), averaged over " +
-      s(d.window_ms) + "; labelled delayed above " + s(d.delayed_after_ms) + " and stale above " + s(d.stale_after_ms) + "; late data stays on screen with its label" +
-      (isNum(d.clock_skew_ms) ? "; clock skew " + (d.clock_skew_ms / 1000).toFixed(1) + " s counted in the delay" : "") +
-      (skew && typeof skew.ahead_note === "string" ? "\n" + skew.ahead_note : "");
+    const s = function (ms) { return (ms / 1000) + " s"; };
+    const parts = ["the age of the node feed's latest watermark (the feed's marker that everything through block N at time T has been sent)"];
+    if (isNum(d.window_ms)) parts[0] += ", averaged over " + s(d.window_ms);
+    const lim = [];
+    if (isNum(d.delayed_after_ms)) lim.push("delayed above " + s(d.delayed_after_ms));
+    if (isNum(d.stale_after_ms)) lim.push("stale above " + s(d.stale_after_ms));
+    if (lim.length) parts.push("labelled " + lim.join(" and "));
+    parts.push("late data stays on screen with its label");
+    if (isNum(d.clock_skew_ms)) parts.push("clock skew " + (d.clock_skew_ms / 1000).toFixed(1) + " s counted in the delay");
+    return parts.join("; ") + (skew && typeof skew.ahead_note === "string" ? "\n" + skew.ahead_note : "");
   }
   // The strip's chip is a bare word (lateWord): the figure beside it is the node feed delay, as the row's key says.
-  // With the connection down the chip reads "disconnected" in the connection's tone and the figure stays the delay.
-  // Before the first timed watermark the block is unavailable with `measuring`: the chip reads "measuring" (late
-  // tone), the value is a dash and the plugin's reason is written beside it in the same tone, not muted.
+  // Precedence: "no new snapshot" (late) whenever the delay block carries screen_lag_ms (this page has stopped
+  // receiving snapshots; the figure is the bound the block was advanced to); "feed <state>" in the connection's tone
+  // while the connection isn't up; "as built" (ok) while the block is LIVE as built and the screen's advancing figure
+  // has passed the delayed limit within the 30 s allowance (the public chips' own rule: the screen re-judges a held
+  // snapshot only past it); else lateWord. Before the first timed watermark the block is unavailable with `measuring`:
+  // the chip reads "measuring" (late tone), the value is a dash and the plugin's reason is written beside it in the
+  // same tone; an unavailable block flagged `loading` reads "loading" (info) the same way. The note under the row
+  // carries the aging note with what it means (aged, agedWhy) and a failed poll's note: the late text tone under
+  // "no new snapshot for N s", the warn tone otherwise and whenever a poll failed.
   function DelayBar(props) {
     const d = props.delay;
     const live = props.nodeOn && d && d.available;
     const down = props.conn && props.conn !== "connected" && props.conn !== "state not in snapshot";
     const measuring = !!(!live && props.nodeOn && d && d.measuring);
-    const tone = live ? (down ? (CONN_TONE[props.conn] || "bad") : famTone(d.state)) : (measuring ? "late" : null);
-    const label = live ? (down ? "disconnected" : lateWord(d.state, d)) : (measuring ? "measuring" : null);
+    const lag = !!(props.nodeOn && d && isNum(d.screen_lag_ms));
+    const loading = !!(!live && props.nodeOn && d && d.available === false && d.loading === true && !measuring);
+    const asBuilt = !!(live && !down && d.state === "LIVE" && isNum(d.delay_ms) && isNum(d.delayed_after_ms) && d.delay_ms > d.delayed_after_ms && !lag);
+    const tone = lag ? "late" : live ? (down ? (CONN_TONE[props.conn] || "bad") : famTone(d.state)) : (measuring ? "late" : (loading ? "info" : null));
+    const label = lag ? "no new snapshot" : live ? (down ? "feed " + props.conn : (asBuilt ? "as built" : lateWord(d.state, d))) : (measuring ? "measuring" : (loading ? "loading" : null));
     const value = live && isNum(d.delay_ms) ? (d.delay_ms / 1000).toFixed(1) + " s" : "\u2013";
     const why = !props.nodeOn ? "no node feed configured" : !d ? "the node delay isn't in this snapshot" :
       d.available ? null : (d.reason || "not available");
+    const lagNote = typeof props.aged === "string" && props.aged.indexOf("no new snapshot for ") === 0;
+    const noteText = (props.pollNote ? props.pollNote + (props.aged ? " \u00b7 " : "") : "") + (props.aged ? props.aged + (props.agedWhy ? "; " + props.agedWhy : "") : "");
     return h("div", { className: "hd-delaybar", role: "status", "aria-live": "off" },
       h("span", { className: "hd-delaybar-k" }, "Node feed delay"),
       h("b", { className: cx("hd-delaybar-v", live && "hd-tone-text-" + tone) }, value),
-      h("span", { className: "hd-delaybar-state" }, label ? h("span", { className: "hd-chip hd-tone-" + tone, title: [d.reason, delayNote(d, props.skew)].filter(Boolean).join("\n") },
+      h("span", { className: "hd-delaybar-state" }, label ? h("span", { className: "hd-chip hd-tone-" + tone,
+        title: [asBuilt ? "LIVE when the snapshot was built; the screen re-judges a held snapshot only after 30 s on it" : null, d.reason, delayNote(d, props.skew)].filter(Boolean).join("\n") },
         h("span", { className: "hd-dot", "aria-hidden": "true" }), label) : null),
-      live ? null : h("span", { className: cx("hd-delaybar-sub", measuring ? "hd-late" : "hd-dim") }, why),
-      h("span", { className: cx("hd-delaybar-note", (props.aged || props.pollNote) && "hd-tone-text-warn"),
-        title: [props.pollNote, props.aged].filter(Boolean).join("\n") },
-        props.pollNote ? props.pollNote + (props.aged ? " \u00b7 " : "") : "",
-        props.aged ? "Snapshot on screen: " + props.aged : ""));
+      live ? null : h("span", { className: cx("hd-delaybar-sub", measuring ? "hd-late" : (loading ? "hd-tone-text-info" : "hd-dim")) }, why),
+      h("span", { className: cx("hd-delaybar-note", props.pollNote ? "hd-tone-text-warn" : (props.aged ? (lagNote ? "hd-tone-text-late" : "hd-tone-text-warn") : null)),
+        title: noteText || undefined }, noteText));
   }
 
   // Which market the relay sends in full (release 1.0.1): one per connection, chosen by the plugin among the dashboard
@@ -1766,14 +1826,18 @@
     // The connection's clock judgement (release 1.1.0): a clock behind the producer's is a chip and a correction
     // counted in the delay, never a reason to withhold; its note says what was measured and on which lines.
     const skew = (live && live.skew) || null;
-    // Kevin's review of Nov 11: the card keeps the connection (state, since, source; never a local path, the Nov 9
+    // The owner's review of Nov 11: the card keeps the connection (state, since, source; never a local path, the Nov 9
     // audit) and the delay. The configured settings, the producer epoch and the session stay in the data and the
-    // tools; the families' chips and notes are on each node panel, beside its title.
+    // tools; the families' chips and notes are on each node panel, beside its title. The connection chip's hover adds
+    // when the last line of any kind arrived (last_line_age_ms) and, once this page has stopped receiving snapshots
+    // (screen_lag_ms, set on screen), that it is as of the snapshot on screen.
     return h("section", { className: "hd-card hd-nodestrip", "aria-label": "Node feed status", "data-panel": "node-status" },
       h("div", { className: "hd-nodestrip-line" },
         h(Badge, { kind: "node", title: "l4-livefeed v2 node feed: order-level book, waiting triggers and fills" }, "NODE FEED"),
         live ? h(Fragment, null,
-          h("span", { className: "hd-chip hd-tone-" + (CONN_TONE[cstate] || "dim"), title: "connection " + cstate + (conn.reason ? "\nreason: " + conn.reason : "") },
+          h("span", { className: "hd-chip hd-tone-" + (CONN_TONE[cstate] || "dim"), title: "connection " + cstate + (conn.reason ? "\nreason: " + conn.reason : "") +
+            (isNum(conn.last_line_age_ms) ? "\nlast line received " + secs(conn.last_line_age_ms / 1000) + " ago" : "") +
+            (isNum(conn.screen_lag_ms) ? "\nas of the snapshot on screen, built about " + secs(conn.screen_lag_ms / 1000) + " ago; no new snapshot since" : "") },
             h("span", { className: "hd-dot", "aria-hidden": "true" }), cstate),
           conn.reason ? h("span", { className: cx("hd-nodestrip-why", "hd-tone-text-" + (CONN_TONE[cstate] || "warn")) }, conn.reason) : null,
           isNum(conn.since_wall_ms) ? h("span", { className: "hd-prov-item" }, "since " + hms(conn.since_wall_ms) + " UTC") : null,
@@ -1784,10 +1848,11 @@
             "clock skew " + (skew.behind_ms / 1000).toFixed(1) + " s" +
             (isNum(skew.last_sample_age_ms) && isNum(skew.window_ms) && skew.last_sample_age_ms > skew.window_ms ? " \u00b7 judged on lines received " + Math.round(skew.last_sample_age_ms / 1000) + " s ago" : "")) : null)
           : h(Unavailable, { reason: (v && !nodeOn(v) && v.reason) || (ns ? NO_NODE : "needs node mode: the node status isn't in this snapshot") })),
-      // The node feed's delay (the latest watermark's age, 5 s average): in this strip since Nov 9, no longer a bar of its own.
-      h(DelayBar, { delay: props.delay, nodeOn: true, conn: cstate, skew: skew }),
+      // The node feed's delay (the latest watermark's age, 5 s average): in this strip since Nov 9, no longer a bar of its
+      // own; the note under it says when this page has stopped receiving snapshots, and why, and when a poll failed.
+      h(DelayBar, { delay: props.delay, nodeOn: true, conn: cstate, skew: skew, aged: props.aged, agedWhy: props.agedWhy, pollNote: props.pollNote }),
       h(FullMarketLine, { live: live, market: props.market, conn: cstate, onClaim: props.onClaim }),
-      live && v && v.available === false ? h("div", { className: "hd-small" }, h(Unavailable, { reason: props.market + ": " + v.reason })) : null,
+      live && v && v.available === false ? h("div", { className: "hd-small" }, h(Unavailable, { reason: props.market + ": " + v.reason, loading: v.loading === true })) : null,
       rep ? h("div", { className: "hd-nodestrip-line hd-small" },
         h(ModeBadge, { mode: "REPLAY" }),
         "a replay is loaded (" + String(rep.state).toUpperCase() + (isNum(rep.speed) ? ", " + rep.speed + "\u00d7" : "") +
@@ -2420,14 +2485,19 @@
     });
     if (verdict) lines.push({ k: "watch", el: h(Fragment, null, h("span", { className: "hd-chip hd-tone-" + (WATCH_TONE[verdict.tone] || "dim") }, verdict.label), " " + verdict.text) });
     const late = lateNote(v, "book") || lateNote(v, "flow", "fills");
-    if (late && lines.length) lines.push({ k: "node feed", el: h("span", { className: "hd-late" }, late + "; the node information can run behind, especially in busy sessions") });
+    // Under "no new snapshot" or a silent feed the node isn't the one behind, so the clause about it is left out.
+    const lf = lateNote(v, "book") ? g(v, "families", "book") : g(v, "families", "flow");
+    const quiet = !!(lf && (isNum(lf.screen_lag_ms) || isNum(lf.silent_ms)));
+    if (late && lines.length) lines.push({ k: "node feed", el: h("span", { className: "hd-late" }, late + (!quiet ? "; the node information can run behind, especially in busy sessions" : "")) });
     // With the node families lapsed, the card says so in one line rather than disappearing (the screen keeps its shape).
     if (!lines.length) {
       const why = (fm && fm.available === false && fm.reason) || (st && st.available === false && st.reason) || (v.families && v.families.book && v.families.book.reason) || null;
       if (!why) return null;
-      lines.push({ k: "node feed", el: h("span", { className: "hd-dim" }, "nothing to show right now: " + why) });
+      // A snapshot the plugin still expects (loading) says so in the info tone; a lapse says what there is nothing for.
+      const ld = !!((fm && fm.available === false && fm.loading === true) || (st && st.available === false && st.loading === true) || g(v, "families", "book", "loading") === true);
+      lines.push({ k: "node feed", el: ld ? h(Unavailable, { reason: why, loading: true }) : h("span", { className: "hd-dim" }, "nothing to show right now: " + why) });
     }
-    // Folded (Kevin, Nov 10): the one line a trader scans, the Watch verdict (else the first line), with the feed's
+    // Folded (the owner, Nov 10): the one line a trader scans, the Watch verdict (else the first line), with the feed's
     // delay after it; EXPAND in the head shows the whole brief.
     const open = props.open === true;
     let shown = lines;
@@ -2894,12 +2964,12 @@
 
   function heatGate(v) {
     if (!v) return h(Unavailable, { reason: "no node view in this snapshot", block: true });
-    if (v.available === false) return h(Unavailable, { reason: v.reason || "node view unavailable, and no reason was given", block: true });
+    if (v.available === false) return h(Unavailable, { reason: v.reason || "node view unavailable, and no reason was given", loading: v.loading === true, block: true });
     const inv = bookInvalid(v);
     if (inv) return inv;
     const hs = v.history;
     if (!hs) return h(Unavailable, { reason: "history not in this snapshot", block: true });
-    if (hs.available === false) return h(Unavailable, { reason: hs.reason || "history unavailable, and no reason was given", block: true });
+    if (hs.available === false) return h(Unavailable, { reason: hs.reason || "history unavailable, and no reason was given", loading: hs.loading === true, block: true });
     return null;
   }
 
@@ -4663,9 +4733,10 @@
   // screen count (an upper bound). It is no longer current once that age passes the latest-snapshot limit, or once
   // any status it shows as fresh (the chosen market's fields and every market's Flow Deck trades) would no longer
   // be fresh: progress age past its max age, or source age plus the clock bound past its source max age; or once a
-  // node family it shows as LIVE would be past the delayed limit by its averaged delay. Since Nov 8 (Kevin) the tab
-  // never blanks on this: the snapshot stays on screen, the delay bar says it has aged and why, and the next
-  // snapshot replaces it in place. Only "no snapshot at all" shows the empty view.
+  // node family it shows as LIVE would be past the delayed limit by its averaged delay. Since Nov 8 (the owner) the tab
+  // never blanks on this: the snapshot stays on screen, the node strip, the provenance row and the header say "no new
+  // snapshot for N s" (the renderer adds what it means; this block knows only the age), and the next snapshot
+  // replaces it in place. Only "no snapshot at all" shows the empty view.
   function snapshotValidity(data, requestedPerf, nowPerf, latestMaxS) {
     const served = (data && data.served) || {};
     if (served.latest !== true) {
@@ -4675,14 +4746,14 @@
       return { ok: false, reason: "the snapshot's age when served or the time it was requested is unknown, so it isn't shown as current" };
     }
     const age = served.age_s + Math.max(0, nowPerf - requestedPerf) / 1000;
-    // The screen's allowance (Kevin, Nov 10; the same 30 s as ageShown's SCREEN_LAG_S): a snapshot that has been on
+    // The screen's allowance (the owner, Nov 10; the same 30 s as ageShown's SCREEN_LAG_S): a snapshot that has been on
     // screen for less than this is shown as current whatever its fields' short limits say, because the page refreshes
     // about once a second and a verdict within seconds was the refresh cadence, not a lag.
     const SCREEN_ALLOWANCE_S = 30;
     if (age <= SCREEN_ALLOWANCE_S) return { ok: true, age: age };
     if (age > latestMaxS) {
-      return { ok: false, age: age, reason: "the latest snapshot is now about " + age.toFixed(1) + " s old (limit " + latestMaxS +
-        " s), counting the time since the tab asked for it, so its values aren't shown as current" };
+      return { ok: false, age: age, reason: "no new snapshot for " + age.toFixed(0) + " s: the one on screen was built about " + age.toFixed(1) +
+        " s ago and nothing newer has arrived (limit " + latestMaxS + " s); its values stay shown with this label" };
     }
     const fields = [];
     const m = data.market || {};
@@ -4748,23 +4819,31 @@
     if (typeof served.age_s !== "number" || typeof requestedPerf !== "number") return null;
     return served.age_s + Math.max(0, performance.now() - requestedPerf) / 1000;
   }
-  // <pure:ageShown> The snapshot on screen, aged to `ageS` seconds after it was built (Codex h1 review 1, B2): the
-  // same rules the backend applies when it serves a latest snapshot (hl_desk/serving_public.py for public fields,
-  // hl_desk/node/serving.py for node results). A public field fresh at build time that has lapsed by now reads stale
-  // (no progress) or delayed (old source time), and every value built on it is withheld with the reason, in the shape
-  // the build uses; a node family LIVE at build time whose delay bound has passed its limit reads DELAYED or STALE,
-  // with the node values built on it withheld. The page keeps its layout: values turn "unavailable" in place.
+  // <pure:ageShown> The snapshot on screen, aged to `ageS` seconds after it was built (a review, B2): the same rules
+  // the backend applies when it serves a latest snapshot (hl_desk/serving_public.py for public fields,
+  // hl_desk/node/serving.py for node results). Past the screen's allowance a public field fresh at build time that has
+  // lapsed reads stale (no progress: every value built on it is withheld with the reason, in the shape the build uses)
+  // or delayed (old source time: relabelled, its values kept and the field listed in labelled; the owner's rule of
+  // Nov 24); every node family that isn't REPLAY or INVALID, the delay block and the node connection carry
+  // screen_lag_ms and read "no new snapshot for N s" with their ages advanced and the state re-judged by the limits,
+  // nothing withheld; a catching-up claim is dropped once its served hold has run out. No diagnosis here (a pure
+  // function of the age can't know whether the tab was hidden): the renderer adds what the lag means. The page keeps
+  // its layout: nothing greys out, nothing blanks.
   function ageShown(data, ageS) {
     if (!data || typeof ageS !== "number" || !(ageS > 0)) return data;
-    const when = "while on screen (the snapshot is about " + ageS.toFixed(1) + " s old)";
+    const when = "no new snapshot for " + ageS.toFixed(0) + " s";
     const NUM = function (x) { return typeof x === "number" && isFinite(x); };
-    // The screen's allowance (Kevin, Nov 10): the page refreshes about once a second and shows each snapshot for one
+    // The screen's allowance (the owner, Nov 10): the page refreshes about once a second and shows each snapshot for one
     // to two seconds, so a field with a short limit (the fast book's 3 s, a node family's 2 s) crossed its limit on
     // screen moments before the next snapshot replaced it, and values flickered to "stale" and back with no lag in
     // the feed. Ages keep advancing on screen, but a lapse is declared only once the snapshot has been on screen past
-    // SCREEN_LAG_S (30 s, Kevin: a real outage, not a slow refresh); until then the plugin's own judgement at build stands.
+    // SCREEN_LAG_S (30 s, the owner: a real outage, not a slow refresh); until then the plugin's own judgement at build stands.
     const SCREEN_LAG_S = 30;
     const screenLag = ageS > SCREEN_LAG_S;
+    // A catching-up claim is held for the milliseconds the plugin served beside it (catching_up_hold_ms; 10 s when a
+    // status lacks the field), as serving.py holds a served copy; past it the family reads its own plain reason.
+    const HOLD_DEFAULT_MS = 10000;
+    const SCREEN_LAG_NOTE = "the dashboard has not received a new snapshot since this one; its values stay shown with this label";
     const NA = function (reason, unit) { const o = { value: null, reason: reason }; if (unit !== undefined) o.unit = unit; return o; };
     const withhold = function (block, reason) {
       const o = {};
@@ -4787,7 +4866,7 @@
       return null;
     }
     function agedFresh(f, l) {
-      const o = Object.assign({}, f, { status: l[0], reason: l[1] + ", " + when, aged_by_s: Math.round(ageS * 1000) / 1000 });
+      const o = Object.assign({}, f, { status: l[0], reason: l[1] + "; " + when, aged_by_s: Math.round(ageS * 1000) / 1000 });
       ["progress_age_s", "source_age_s", "last_message_age_s"].forEach(function (a) {
         if (NUM(f[a])) o[a] = Math.round((f[a] + ageS) * 1000) / 1000;
       });
@@ -4811,40 +4890,50 @@
       } else if (card.last_confirmed) o.last_confirmed = card.last_confirmed;
       return o;
     }
-    // --- node (as hl_desk/node/serving.py): a LIVE family whose delay bound has passed a limit
+    // --- node (as hl_desk/node/serving.py): a catching-up claim past its hold, a LIVE family's ages advanced within
+    // the allowance, and past it every family re-judged under "no new snapshot for N s"
     const USABLE = { LIVE: true, REPLAY: true };
     function nodeState(st) {
-      if (!st) return st;
-      if (st.state !== "LIVE") {
-        // A BEHIND or STALE family judged while catching up loses that claim after 3 s on screen (as serving.py's
-        // aged_status does at serving time): the replay it described is over by then, so it reads plainly behind.
-        if (st.catching_up && ageS > 3) {
-          const win = (st.delay_window_ms || 5000) / 1000;
-          // the plain reason of the family's own state, as client.delay_state words it (stale or delayed)
-          const plain = !NUM(st.delay_ms) ? st.reason :
-            st.state === "STALE" && NUM(st.stale_after_ms) ? "the node feed's delay is " + (st.delay_ms / 1000).toFixed(1) +
-              " s (" + win + " s average; stale above " + st.stale_after_ms / 1000 + " s); heartbeats don't count" :
-            NUM(st.delayed_after_ms) ? "the node feed's delay is " + (st.delay_ms / 1000).toFixed(1) +
-              " s (" + win + " s average; delayed above " + st.delayed_after_ms / 1000 + " s)" : st.reason;
-          return Object.assign({}, st, { catching_up: false, reason: plain });
-        }
-        return st;
-      }
-      const out = Object.assign({}, st, { aged_by_ms: Math.round(ageS * 1000) });
-      if (!NUM(st.delay_ms) || !NUM(st.delayed_after_ms) || !NUM(st.stale_after_ms)) {
-        return screenLag ? Object.assign(out, { state: "STALE", reason: "its delay or limit isn't known, so it can't be shown as current" }) : out;
-      }
-      ["watermark_age_ms", "source_age_ms", "delay_ms"].forEach(function (k) { if (NUM(st[k])) out[k] = Math.round(st[k] + ageS * 1000); });
-      if (!screenLag) return out;                      // within the screen's allowance: the state as served
+      if (!st || st.state === "REPLAY" || st.state === "INVALID") return st;
       const win = (st.delay_window_ms || 5000) / 1000;
-      if (out.delay_ms > st.stale_after_ms) return Object.assign(out, { state: "STALE", reason: "the node feed's delay is up to " +
-        (out.delay_ms / 1000).toFixed(1) + " s (" + win + " s average; stale above " + st.stale_after_ms / 1000 + " s), " + when });
-      if (out.delay_ms > st.delayed_after_ms) return Object.assign(out, { state: "BEHIND", reason: "the node feed's delay is up to " +
-        (out.delay_ms / 1000).toFixed(1) + " s (" + win + " s average; delayed above " + st.delayed_after_ms / 1000 + " s), " + when });
+      // A BEHIND or STALE family judged while catching up loses that claim once its hold has run out on screen (as
+      // serving.py's aged_status does at serving time): the replay it described is over by then, so it reads plainly.
+      const hold = NUM(st.catching_up_hold_ms) ? st.catching_up_hold_ms : HOLD_DEFAULT_MS;
+      let cur = st;
+      if (st.catching_up && ageS * 1000 > hold) {
+        // the plain reason of the family's own state, as client.delay_state words it (stale or delayed)
+        const plain = !NUM(st.delay_ms) ? st.reason :
+          st.state === "STALE" && NUM(st.stale_after_ms) ? "the node feed's delay is " + (st.delay_ms / 1000).toFixed(1) +
+            " s (" + win + " s average; stale above " + st.stale_after_ms / 1000 + " s); heartbeats don't count" :
+          NUM(st.delayed_after_ms) ? "the node feed's delay is " + (st.delay_ms / 1000).toFixed(1) +
+            " s (" + win + " s average; delayed above " + st.delayed_after_ms / 1000 + " s)" : st.reason;
+        cur = Object.assign({}, st, { catching_up: false, reason: plain });
+      }
+      const lagMs = Math.round(ageS * 1000);
+      if (!screenLag) {
+        if (cur.state !== "LIVE") return cur;              // within the screen's allowance: the state as served
+        // a LIVE family's ages advance on screen; its state is as served until the allowance has passed
+        const live = Object.assign({}, cur, { aged_by_ms: lagMs });
+        ["watermark_age_ms", "source_age_ms", "delay_ms"].forEach(function (k) { if (NUM(cur[k])) live[k] = Math.round(cur[k] + ageS * 1000); });
+        return live;
+      }
+      // Past the allowance this page has had no new snapshot for ageS: every family says so (screen_lag_ms), its ages
+      // are advanced by the screen age and its state follows the limits from the advanced delay (a LIVE family without
+      // a figure reads BEHIND: the snapshot alone is older than the delayed limit). The values stay; nothing is withheld.
+      const out = Object.assign({}, cur, { aged_by_ms: lagMs, screen_lag_ms: lagMs, catching_up: false });
+      ["watermark_age_ms", "source_age_ms", "delay_ms"].forEach(function (k) { if (NUM(cur[k])) out[k] = Math.round(cur[k] + ageS * 1000); });
+      const state = NUM(out.delay_ms) && NUM(cur.stale_after_ms) && out.delay_ms > cur.stale_after_ms ? "STALE" :
+        NUM(out.delay_ms) && NUM(cur.delayed_after_ms) && out.delay_ms > cur.delayed_after_ms ? "BEHIND" :
+        cur.state === "LIVE" ? "BEHIND" : cur.state;
+      const lim = state === "STALE" ? cur.stale_after_ms : (state === "BEHIND" ? cur.delayed_after_ms : null);
+      out.state = state;
+      out.reason = when + ": " + SCREEN_LAG_NOTE + "; the figures are as built" +
+        (NUM(out.delay_ms) && NUM(lim) ? ", and by now the node feed's delay is up to " + (out.delay_ms / 1000).toFixed(1) + " s (" + win + " s average; " +
+          (state === "STALE" ? "stale above " + cur.stale_after_ms / 1000 : "delayed above " + cur.delayed_after_ms / 1000) + " s)" : "");
       return out;
     }
     function fillResult(res) {
-      // The node fills' split keeps its numbers under lateness; only its freshness ages (Kevin, Nov 10).
+      // The node fills' split keeps its numbers under lateness; only its freshness ages (the owner, Nov 10).
       if (!res || !res.available || !res.freshness) return res;
       const st = nodeState(res.freshness);
       return st === res.freshness ? res : Object.assign({}, res, { freshness: st });
@@ -4854,18 +4943,35 @@
       const fams = {};
       let changed = false;
       Object.keys(view.families).forEach(function (k) { fams[k] = nodeState(view.families[k]); if (fams[k] !== view.families[k]) changed = true; });
-      // the market's delay block drops its catching-up claim after 3 s on screen, on the families' rule (serving.py aged_view)
-      const dropDelay = !!(view.delay && view.delay.available && view.delay.catching_up && ageS > 3);
-      if (!changed && !dropDelay) return view;
-      const out = Object.assign({}, view, { families: fams });
-      if (dropDelay) out.delay = Object.assign({}, view.delay, { catching_up: false });
-      if (view.delay && view.delay.available && view.delay.state === "LIVE") {
-        const d = nodeState(Object.assign({}, view.delay, { state: "LIVE", delay_window_ms: view.delay.window_ms }));
-        out.delay = Object.assign({}, out.delay || view.delay, { delay_ms: d.delay_ms, state: d.state, reason: d.state === "LIVE" ? null : d.reason });
+      const dl = view.delay;
+      let delay = dl;
+      if (dl && typeof dl === "object") {
+        // the market's delay block drops its catching-up claim on the same hold as the families (serving.py aged_view)
+        const hold = NUM(dl.catching_up_hold_ms) ? dl.catching_up_hold_ms : HOLD_DEFAULT_MS;
+        if (dl.catching_up && ageS * 1000 > hold) delay = Object.assign({}, delay, { catching_up: false });
+        if (!screenLag) {
+          // within the allowance a LIVE block's figure advances and its state is as served (the strip reads "as built"
+          // once the figure has passed the delayed limit)
+          if (dl.available && dl.state === "LIVE") {
+            const d = nodeState(Object.assign({}, delay, { delay_window_ms: dl.window_ms }));
+            delay = Object.assign({}, delay, { delay_ms: d.delay_ms, state: d.state, reason: d.state === "LIVE" ? null : d.reason });
+          }
+        } else if (dl.available) {
+          // past the allowance every delay block says this page has had no new snapshot (screen_lag_ms); an available
+          // one is advanced and re-judged by its limits, as the families are
+          const d = nodeState(Object.assign({}, delay, { delay_window_ms: dl.window_ms }));
+          delay = Object.assign({}, delay, { delay_ms: d.delay_ms, state: d.state, reason: d.reason, screen_lag_ms: d.screen_lag_ms, aged_by_ms: d.aged_by_ms, catching_up: false });
+          if (NUM(dl.current_ms)) delay.current_ms = Math.round(dl.current_ms + ageS * 1000);
+        } else {
+          delay = Object.assign({}, delay, { screen_lag_ms: Math.round(ageS * 1000) });
+        }
       }
-      // Late node data is shown, labelled (Kevin, Nov 10): the families and the delay keep aging on screen so the chips
-      // read "delayed" with a count that grows, but no block is withheld for lateness here; the plugin withholds only
-      // for no data, INVALID or UNKNOWN at build time, and the served blocks keep their own freshness.
+      if (!changed && delay === dl) return view;
+      const out = Object.assign({}, view, { families: fams, delay: delay });
+      // Late node data is shown, labelled (the owner, Nov 10): the families and the delay keep aging on screen so the
+      // chips read "delayed" with a count that grows, or "no new snapshot for N s" past the allowance, but no block is
+      // withheld for lateness here; the plugin withholds only for no data, INVALID or UNKNOWN at build time, and the
+      // served blocks keep their own freshness.
       const fm = out.flow_map;
       if (fm && typeof fm === "object" && fm.available && fams.flow) out.flow_map = Object.assign({}, fm, { freshness: fams.flow });
       return out;
@@ -4905,16 +5011,17 @@
     }
     function ageMarket(ms) {
       const fr0 = ms.freshness || {};
-      const why = {};
+      const withholds = {};      // a lapse to stale: the field's values are withheld with the reason, as the build does
+      const relabels = {};       // a lapse to delayed: the values stay, labelled (the owner's rule of Nov 24)
       const fr = Object.assign({}, fr0);
       Object.keys(fr0).forEach(function (k) {
         const l = lapse(fr0[k]);
         if (!l) return;
         fr[k] = agedFresh(fr0[k], l);
-        why[k] = fr[k].field + " " + fr[k].status + ": " + fr[k].reason;
+        (l[0] === "delayed" ? relabels : withholds)[k] = fr[k].field + " " + fr[k].status + ": " + fr[k].reason;
       });
       Object.keys(fr0).forEach(function (k) {         // every status shows its ages as of now
-        if (fr0[k] && !why[k]) {
+        if (fr0[k] && !withholds[k] && !relabels[k]) {
           const o = Object.assign({}, fr0[k], { aged_by_s: Math.round(ageS * 1000) / 1000 });
           ["progress_age_s", "source_age_s", "last_message_age_s"].forEach(function (a) {
             if (NUM(fr0[k][a])) o[a] = Math.round((fr0[k][a] + ageS) * 1000) / 1000;
@@ -4922,25 +5029,27 @@
           fr[k] = o;
         }
       });
-      const keys = Object.keys(why);
-      if (!keys.length) return Object.assign({}, ms, { freshness: fr });
+      const keys = Object.keys(withholds);
+      const rk = Object.keys(relabels);
+      if (!keys.length && !rk.length) return Object.assign({}, ms, { freshness: fr });
       const out = Object.assign({}, ms, { freshness: fr });
-      out.unavailable = (ms.unavailable || []).concat(keys.map(function (k) { return { field: fr[k].field, status: fr[k].status, reason: fr[k].reason }; }));
+      if (rk.length) out.labelled = (ms.labelled || []).concat(rk.map(function (k) { return { field: fr[k].field, status: fr[k].status, reason: fr[k].reason }; }));
+      if (keys.length) out.unavailable = (ms.unavailable || []).concat(keys.map(function (k) { return { field: fr[k].field, status: fr[k].status, reason: fr[k].reason }; }));
       const drop = {};
       const book = Object.assign({}, ms.book || {});
-      if (why.book_fast) {
+      if (withholds.book_fast) {
         const top = Object.assign({}, book.top || {});
         delete top.book_time_ms;
-        book.top = withhold(top, why.book_fast);
-        drop.best_bid = drop.best_ask = why.book_fast;
+        book.top = withhold(top, withholds.book_fast);
+        drop.best_bid = drop.best_ask = withholds.book_fast;
       }
-      if (why.book_full) {
-        book.ladder = { bids: [], asks: [], reason: why.book_full, largest: { bid: null, ask: null, reason: why.book_full },
+      if (withholds.book_full) {
+        book.ladder = { bids: [], asks: [], reason: withholds.book_full, largest: { bid: null, ask: null, reason: withholds.book_full },
           api_count_note: (book.ladder || {}).api_count_note };
-        drop.largest_bid_level = drop.largest_ask_level = why.book_full;
+        drop.largest_bid_level = drop.largest_ask_level = withholds.book_full;
       }
       const lapsedBooks = {};
-      Object.keys(BOOK_LABEL).forEach(function (k) { if (why[k]) lapsedBooks[BOOK_LABEL[k]] = why[k]; });
+      Object.keys(BOOK_LABEL).forEach(function (k) { if (withholds[k]) lapsedBooks[BOOK_LABEL[k]] = withholds[k]; });
       if (Object.keys(lapsedBooks).length && book.depth) {
         const depth = Object.assign({}, book.depth);
         const obs = Object.assign({}, depth.observed || {});
@@ -4950,7 +5059,7 @@
         book.depth = depth;
       }
       // Grouped ladders (schema 1.3.0, book.ladders): a lapsed book's entry is withheld whole, as serving_public._age_ladders
-      // does; a kept entry carries the aged freshness block.
+      // does; a kept entry (a book relabelled delayed among them) carries the aged freshness block.
       if (book.ladders) {
         const lads = Object.assign({}, book.ladders);
         Object.keys(lads).forEach(function (label) {
@@ -4961,9 +5070,9 @@
         book.ladders = lads;
       }
       out.book = book;
-      if (why.ctx) {
-        out.context = withhold(ms.context || {}, why.ctx);
-        drop.mark = drop.oracle = why.ctx;
+      if (withholds.ctx) {
+        out.context = withhold(ms.context || {}, withholds.ctx);
+        drop.mark = drop.oracle = withholds.ctx;
       }
       if (Object.keys(drop).length && ms.chart) {
         const lines = ms.chart.price_lines || [];
@@ -4971,8 +5080,8 @@
         const gone = lines.filter(function (ln) { return drop[ln.kind]; }).map(function (ln) { return { kind: ln.kind, reason: drop[ln.kind] }; });
         if (gone.length) out.chart.price_lines_withheld = (ms.chart.price_lines_withheld || []).concat(gone);
       }
-      if (why.trades) {
-        const r = why.trades;
+      if (withholds.trades) {
+        const r = withholds.trades;
         const fl = Object.assign({}, ms.flow || {});
         fl.values = withhold(fl.values || {}, r);
         const cvd = Object.assign({}, fl.cvd || {}, { reason: r, cumulative_from_ms: null, cumulative_from: null });
@@ -4989,9 +5098,16 @@
         });
         out.wallets = w;
       }
-      if (ms.deck && ms.deck.watch && (why.trades || why.book_fast)) {
+      if (ms.deck && ms.deck.watch && (withholds.trades || withholds.book_fast)) {
         const dk = out.deck || ms.deck;
-        out.deck = Object.assign({}, dk, { watch: ageWatch(ms.deck.watch, why.trades || null, why.book_fast || null) });
+        out.deck = Object.assign({}, dk, { watch: ageWatch(ms.deck.watch, withholds.trades || null, withholds.book_fast || null) });
+      }
+      // The watch's price keeps its number under a relabelled field and says which status it now carries
+      // (serving_public.age_market); a price withheld above stays withheld.
+      const w0 = (out.deck || ms.deck || {}).watch;
+      if (rk.length && w0 && typeof w0 === "object" && w0.price !== null && w0.price !== undefined) {
+        const src = w0.price_from === "book_fast" ? "book_fast" : (w0.price_from === "last_trade" ? "trades" : null);
+        if (src && relabels[src]) out.deck = Object.assign({}, out.deck || ms.deck, { watch: Object.assign({}, w0, { price_status: fr[src].status, price_status_reason: fr[src].reason }) });
       }
       return out;
     }
@@ -5056,7 +5172,7 @@
       const prog = NUM(f.progress_age_s) ? f.progress_age_s + (NUM(f.aged_by_s) ? 0 : ageS) : null;
       const lapsed = screenLag && prog !== null && prog > f.max_age_s;
       const gone = lapsed ? "activeAssetCtx unverified: no changed context for longer than the max age (no source time; cadence undocumented) " +
-        "(no progress for " + prog.toFixed(1) + " s, max age " + f.max_age_s + " s), " + when : null;
+        "(no progress for " + prog.toFixed(1) + " s, max age " + f.max_age_s + " s); " + when : null;
       const ctx = {};
       Object.keys(ctx0).forEach(function (k) {
         const v = ctx0[k];
@@ -5105,6 +5221,11 @@
       }
       out.market = ageContext(ageMarket(m));
     }
+    // Past the allowance the node connection block says so too (the strip's connection chip dates its hover by it).
+    if (screenLag && data.node_status && data.node_status.live && data.node_status.live.connection) {
+      const live = data.node_status.live;
+      out.node_status = Object.assign({}, data.node_status, { live: Object.assign({}, live, { connection: Object.assign({}, live.connection, { screen_lag_ms: Math.round(ageS * 1000) }) }) });
+    }
     if (data.deck) {
       const d = {};
       Object.keys(data.deck).forEach(function (k) {
@@ -5118,21 +5239,32 @@
           });
           x = Object.assign({}, x, { trades_freshness: tf });
         }
-        let tr = null;
+        // A lapse to stale withholds the card (the build's shape) and the watch's flow parts; a lapse to delayed
+        // relabels: the card stays whole and the watch's price carries the status (the owner's rule of Nov 24).
+        let tr = null, trl = null;
         if (l) {
           const tf = agedFresh(x.trades_freshness, l);
-          tr = tf.field + " " + tf.status + ": " + tf.reason;
-          x = Object.assign({}, x, { trades_freshness: tf, card: x.card ? withheldCard(x.card, tr) : x.card });
+          if (l[0] === "stale") {
+            tr = tf.field + " " + tf.status + ": " + tf.reason;
+            x = Object.assign({}, x, { trades_freshness: tf, card: x.card ? withheldCard(x.card, tr) : x.card });
+          } else {
+            trl = tf;
+            x = Object.assign({}, x, { trades_freshness: tf });
+          }
         }
         // The fast book's own freshness travels with the summary (book_fast_freshness) for the watch row's price.
-        let bkr = null;
+        let bkr = null, bkl = null;
         const lb = x.book_fast_freshness ? lapse(x.book_fast_freshness) : null;
         if (lb) {
           const bf = agedFresh(x.book_fast_freshness, lb);
-          bkr = bf.field + " " + bf.status + ": " + bf.reason;
+          if (lb[0] === "stale") bkr = bf.field + " " + bf.status + ": " + bf.reason;
+          else bkl = bf;
           x = Object.assign({}, x, { book_fast_freshness: bf });
         }
         if (x.watch && (tr || bkr)) x = Object.assign({}, x, { watch: ageWatch(x.watch, tr, bkr) });
+        const w = x.watch;
+        const rl = w && w.price !== null && w.price !== undefined ? (w.price_from === "book_fast" ? bkl : (w.price_from === "last_trade" ? trl : null)) : null;
+        if (rl) x = Object.assign({}, x, { watch: Object.assign({}, w, { price_status: rl.status, price_status_reason: rl.reason }) });
         d[k] = x;
       });
       out.deck = d;
@@ -5333,10 +5465,12 @@
             h(CopyButton, { text: r.snapshot_id, what: "snapshot ID" })),
           h("span", { className: "hd-prov-item" }, "built " + dateTime(r.built_at)),
           // When the snapshot on screen has aged past a limit, or the last poll failed, it is said here (it was the
-          // delay bar's note until Nov 9); the next snapshot replaces the one on screen in place, nothing blanks.
-          props.aged || props.pollNote ? h("span", { className: "hd-prov-item hd-tone-text-warn", role: "status",
-            title: [props.pollNote, props.aged].filter(Boolean).join("\n") },
-            (props.pollNote ? props.pollNote + (props.aged ? " \u00b7 " : "") : "") + (props.aged ? "Snapshot on screen: " + props.aged : "")) : null,
+          // delay bar's note until Nov 9); the next snapshot replaces the one on screen in place, nothing blanks. A page
+          // that has stopped receiving snapshots reads "no new snapshot for N s" with what it means (agedWhy) in the
+          // late text tone; the other reasons, and a failed poll, keep the warn tone.
+          props.aged || props.pollNote ? h("span", { className: cx("hd-prov-item", props.pollNote ? "hd-tone-text-warn" : (props.aged && props.aged.indexOf("no new snapshot for ") === 0 ? "hd-tone-text-late" : "hd-tone-text-warn")), role: "status",
+            title: [props.pollNote, props.aged, props.agedWhy].filter(Boolean).join("\n") },
+            (props.pollNote ? props.pollNote + (props.aged ? " \u00b7 " : "") : "") + (props.aged ? props.aged + (props.agedWhy ? "; " + props.agedWhy : "") : "")) : null,
           g(m, "clock", "clock_skew_suspected") ? h("span", { className: "hd-prov-item hd-tone-text-warn", role: "status",
             title: "clock skew suspected (" + g(m, "clock", "offset_ms") + " ms)" + (g(m, "clock", "note") ? ": " + g(m, "clock", "note") : "") },
             "clock skew suspected (" + g(m, "clock", "offset_ms") + " ms)") : null,
@@ -5364,7 +5498,7 @@
         h("span", { className: "hd-legend-item" }, h(Badge, { kind: "mode-live" }, "LIVE"), "collected now"),
         h("span", { className: "hd-legend-item" }, h(Badge, { kind: "node" }, "NODE"), "from the node feed (l4-livefeed v2): order-level book, waiting trigger orders and fills; one banner at the top says when no node feed is configured (setting node_feed)"),
         h("span", { className: "hd-legend-item" }, h(Badge, { kind: "node" }, "HEATMAP"), "resting bid and ask notional per price bin over 15 min, sampled from the node's full book (node mode)"),
-        h("span", { className: "hd-legend-item" }, h(Badge, { kind: "node" }, "NODE FEED DELAY"), "the age of the node feed's latest watermark (the feed's marker that everything through block N at time T has been sent), averaged over 5 s; labelled delayed above 10 s and stale above 30 s, counting up on screen as the snapshot ages; late data stays on screen with its label"))),
+        h("span", { className: "hd-legend-item" }, h(Badge, { kind: "node" }, "NODE FEED DELAY"), "the age of the node feed's latest watermark (the feed's marker that everything through block N at time T has been sent), averaged over 5 s; labelled delayed above 10 s and stale above 30 s, counting up on screen as the snapshot ages; late data stays on screen with its label; \"as built\" while the screen's 30 s allowance still shows the state as judged at build; \"feed silent\" when the connection is up but no watermark has arrived for over 10 s; \"no new snapshot\" when this page has stopped receiving snapshots"))),
       h("div", { className: "hd-legend" }, h("span", { className: "hd-dim" }, "Descriptive public data, not trade advice.")));
   }
 
@@ -5531,6 +5665,7 @@
     const [pollErr, setPollErr] = useState(null);
     const [lastOkAt, setLastOkAt] = useState(null);
     const [hidden, setHidden] = useState(typeof document !== "undefined" && document.hidden);
+    const hiddenAtRef = useRef(0);   // when this tab was last hidden (ms; 0 never): read by the aging note's reading of why
     const [action, setAction] = useState(null);
     const [busy, setBusy] = useState(null);
     const [walletWin, setWalletWin] = useState("5m");
@@ -5642,16 +5777,15 @@
       alive.current = true;
       poll(true);
       const id = setInterval(poll, POLL_MS);
-      let hiddenAt = 0;
       function onVis() {
         setHidden(document.hidden);
-        if (document.hidden) { hiddenAt = Date.now(); return; }
+        if (document.hidden) { hiddenAtRef.current = Date.now(); return; }
         // Back on screen after a while: a user action, like a click. The next poll says changed=1 once, so this tab
         // takes the relay's one full market and the switch follows within a few seconds, not up to 15 s (a tab
         // back 60 to 75 s after it was hidden, with node_alerts keeping the executions, used to wait the long
         // spacing). A quick alt-tab (under 30 s away) claims nothing, so two tabs on different markets in one
         // window don't move the full view back and forth with every return.
-        if (hiddenAt && Date.now() - hiddenAt > 30000) chosen.current = true;
+        if (hiddenAtRef.current && Date.now() - hiddenAtRef.current > 30000) chosen.current = true;
         poll(true);
       }
       document.addEventListener("visibilitychange", onVis);
@@ -5932,12 +6066,16 @@
     const showReplay = !!(nstat && (nstat.replay || g(nstat, "configured", "node_replay_file") || g(m, "node", "replay")));
     const pollNote = pollErr && resp && aged ? "Last poll failed at " + localClock(pollErr.at) + " (local): " + pollErr.message +
       "; showing snapshot " + resp.snapshot_id + " (received " + localClock(lastOkAt) + " local)" : null;
+    // What "no new snapshot for N s" means, from state the pure blocks don't have: polling pauses while this tab is
+    // hidden, so a hidden tab, or one back on screen with no snapshot received since it was hidden, reads AGED_PAUSED;
+    // otherwise the plugin is busy or this page's connection to it is interrupted (AGED_BUSY).
+    const agedWhy = aged && aged.indexOf("no new snapshot for ") === 0 ? ((hidden || (hiddenAtRef.current && lastOkAt < hiddenAtRef.current)) ? AGED_PAUSED : AGED_BUSY) : null;
     return h("div", { className: "hd-root" },
       h(Banners, { resp: resp, noSnap: noSnap, gap: gap, pollErr: pollErr, lastOkAt: lastOkAt, hidden: hidden,
         moves: moves, onDismissMoves: dismissMoves, soundLocked: soundLocked && soundMode !== "off" }),
       h(Header, {
         resp: resp, noSnap: noSnap, gap: gap, selected: market, onMarket: chooseMarket, view: view, onView: chooseView,
-        busy: busy, action: action, onControl: control, aged: aged, pollNote: pollNote,
+        busy: busy, action: action, onControl: control, aged: aged, agedWhy: agedWhy, pollNote: pollNote,
         soundMode: soundMode, onSound: pickSound, customOk: !!(resp && resp.alert_sound && resp.alert_sound.valid),
         customReason: (resp && resp.alert_sound && resp.alert_sound.reason) || "no snapshot yet", clipState: clipState, soundUnlocked: unlocked
       }),
@@ -5964,7 +6102,7 @@
           h(WalletsPanel, { m: m, win: walletWin, onWin: setWalletWin, onOpen: openWallet }))) : null,
       // ---- Node: the engine's order-level products
       m && view === "node" ? h(Fragment, null,
-        non ? h(NodeStrip, { ns: nstat, v: nlive, market: m.market, delay: nlive && nlive.delay,
+        non ? h(NodeStrip, { ns: nstat, v: nlive, market: m.market, delay: nlive && nlive.delay, aged: aged, agedWhy: agedWhy, pollNote: pollNote,
           onClaim: function (name) { chooseMarket(name, true); } })
           : h(NodeOffBanner, { ns: nstat, reason: nodeReason }),
         // Order (Kevin, Nov 10, one map instead of three tables): order flow, liquidity and stops, the book, the tape, the heatmap.
@@ -5989,7 +6127,7 @@
           resp ? "The snapshot has no market to show." :
             (noSnap ? h(Fragment, null, h("b", null, "No snapshot yet. "), "Start the data feed with the Start button above, or /hl start in chat.")
               : (pollErr ? "Couldn't reach the plugin's snapshot route: " + pollErr.message : "Loading the first snapshot" + ELLIPSIS))),
-      resp && resp.ok === true ? h(ProvRows, { resp: resp, aged: aged, pollNote: pollNote }) : null,
+      resp && resp.ok === true ? h(ProvRows, { resp: resp, aged: aged, agedWhy: agedWhy, pollNote: pollNote }) : null,
       h(Footer, { nodeOn: non }),
       drill ? h(WalletDrill, { drill: drill, onRefresh: refreshWallet, onClose: function () { setDrill(null); } }) : null);
   }
