@@ -209,7 +209,8 @@ def test_sound_control_once_in_the_header_and_its_wording():
     assert APP.count("h(SoundControl, {") == 1 and "h(SoundControl, {" in _component("Header")
     ctl = _component("SoundControl")
     for word in ("click", "background", '"SOUND OFF"', '"CHIME"', '"CUSTOM"', "a visible but unfocused window counts",
-                 "Only an alert the snapshot itself says is under a minute old sounds, once."):
+                 "Only an alert the snapshot itself says is under a minute old sounds, once.",
+                 "stops as soon as this window is focused"):
         assert word in ctl, word
     assert "click the page to enable" in APP
     for state in ("custom sound: not loaded yet (loads on your first click)", "custom sound: loading",
@@ -289,8 +290,18 @@ def test_the_reducer_runs_outside_the_pinned_blocks_and_the_audio_lifecycle_live
                 "mode: soundRef.current", "if (r.sound) setSoundLocked(!playSound(r.sound));", "if (ids !== bannerIds.current)",
                 'window.matchMedia("(prefers-reduced-motion: reduce)")', 'document.addEventListener("click", unlock);',
                 'document.addEventListener("keydown", unlock);', "const [soundMode, setSoundMode] = useState(keptSound);",
-                "keepSound(mode);", "primeClip(); loadClip();"):
+                "keepSound(mode);", "primeClip(); loadClip();",
+                # the title flash stops on focus or on coming back on screen, and never starts in a focused window
+                'window.addEventListener("focus", seen);', 'document.addEventListener("visibilitychange", visible);',
+                'window.removeEventListener("focus", seen);', 'document.removeEventListener("visibilitychange", visible);',
+                "fixTitle(Date.now() < flashUntil.current && !focused());",
+                # no request for the clip while the snapshot says the file isn't served; SOUND OFF clears the locked note;
+                # dismiss covers every kept alert, not the three on screen
+                "customOkRef.current = customOk;", "if (!customOkRef.current) return;", 'if (mode === "off") setSoundLocked(false);',
+                'soundLocked: soundLocked && soundMode !== "off"', "((s && s.recent) || []).map("):
         assert lit in inner, lit
+    # the custom clip counts as played only with an audio context (a page that has had its gesture)
+    assert inner.index("if (!ctx) return false;") < inner.index('if (kind === "custom" && a.clip && a.url) {')
     assert APP.count("document.title") == inner.count("document.title")
     # the storage helpers sit with the market's, before the tab id, so the tab-id slice stays free of storage
     between = APP[APP.index("function tabId() {"):APP.index("function AppInner() {")]

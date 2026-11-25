@@ -1,7 +1,8 @@
 """The optional alert sound file (setting alert_sound_file) the dashboard tab can play on a new move alert: one hardened
 open shared by the snapshot's alert_sound flag (check) and the alert-sound route (read), so the two can never disagree.
-Only a regular file (not a symbolic link) with a supported extension and at most 2 MB is served; no reason string ever
-names the path."""
+Only a regular file (itself not a symbolic link: O_NOFOLLOW refuses a link as the final path component, while links in
+its parent directories are followed, as macOS's /tmp and /var are) with a supported extension and at most 2 MB is
+served; no reason string ever names the path."""
 
 from __future__ import annotations
 
@@ -38,9 +39,11 @@ def _inspect(path):
         fd = os.open(path, _FLAGS)
     except OSError as exc:
         return None, None, None, (R_SYMLINK if exc.errno == errno.ELOOP else R_UNREADABLE)
+    except ValueError:              # a path the OS can't take, such as one with an embedded NUL character
+        return None, None, None, R_UNREADABLE
     try:
         st = os.fstat(fd)
-    except OSError:
+    except (OSError, ValueError):
         os.close(fd)
         return None, None, None, R_UNREADABLE
     reason = (R_NOT_REGULAR if not stat.S_ISREG(st.st_mode) else R_EMPTY if st.st_size == 0

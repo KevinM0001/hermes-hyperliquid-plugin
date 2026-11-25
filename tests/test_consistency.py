@@ -88,6 +88,10 @@ def test_tab_and_tools_return_the_same_numbers_for_one_snapshot_id(client_and_sn
     assert f["values"] == tab["market"]["flow"]["values"]
     a = json.loads(tools.run_tool("hl_alerts", {"snapshot_id": sid}, rt))
     assert a["cards"]["BTC"]["card"] == tab["deck"]["BTC"]["card"]
+    # the move rule's block, the events (move alerts among them) and the alert_sound flag: identical through both doors
+    assert a["cards"]["BTC"]["move"] == tab["deck"]["BTC"]["move"] and tab["deck"]["BTC"]["move"]["market"] == "BTC"
+    assert [e for e in a["events"] if e["market"] == "BTC"] == tab["deck"]["BTC"]["events"] == older["markets"]["BTC"]["deck"]["events"]
+    assert tab["alert_sound"] == older["alert_sound"] and tab["alert_sound"]["configured"] is False
     w_tab = client.get("/api/plugins/hyperliquid-desk/wallets",
                        params={"market": "BTC", "window_min": 1, "snapshot_id": sid}).json()
     w_chat = json.loads(tools.run_tool("hl_wallets", {"market": "BTC", "window_min": 1, "snapshot_id": sid}, rt))

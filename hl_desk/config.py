@@ -24,6 +24,8 @@ INFO_URL = "https://api.hyperliquid.xyz/info"
 # isn't set in this version (transport.check_relay_url) instead of trying to connect.
 HOSTED_RELAY_URL = "wss://relay.perpdepth.com/v1/feed"
 NODE_FEED_OFF = ("off", "none", "public")
+MOVE_PCT_MAX = 100.0            # a move alert threshold above 100% can't be meant: a 100% move doubles the price
+MOVE_COOLDOWN_MAX_S = 86_400    # a move alert cooldown longer than a day can't be meant for a 5 min or 1 h rule
 
 
 @dataclass
@@ -152,8 +154,9 @@ def from_settings(get) -> DeskConfig:
     for key in ("move_alert_5m_pct", "move_alert_1h_pct"):
         d = get(key, None)
         if isinstance(d, dict):
-            # A finite number (or numeric text) at or above 0 is that market's threshold (0 = the rule off for it); a
-            # missing market or anything else leaves the market on the dict's "default" entry or the schema table.
+            # A finite number (or numeric text) from 0 to 100 is that market's threshold in percent (0 = the rule off for
+            # it); a missing market or anything else, a value above 100 included, leaves the market on the dict's
+            # "default" entry or the schema table.
             pct = {}
             for k, x in d.items():
                 if isinstance(x, str):
@@ -161,11 +164,18 @@ def from_settings(get) -> DeskConfig:
                         x = float(x)
                     except ValueError:
                         continue
-                if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x >= 0:
+                if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and 0 <= x <= MOVE_PCT_MAX:
                     pct[str(k)] = float(x)
             setattr(cfg, key, pct)
+    # The cooldown: a finite number (or numeric text) from 0 to one day, rounded to whole seconds; anything else keeps
+    # the default.
     c = get("move_alert_cooldown_s", None)
-    if isinstance(c, (int, float)) and not isinstance(c, bool) and math.isfinite(c) and c >= 0:
+    if isinstance(c, str):
+        try:
+            c = float(c)
+        except ValueError:
+            c = None
+    if isinstance(c, (int, float)) and not isinstance(c, bool) and math.isfinite(c) and 0 <= c <= MOVE_COOLDOWN_MAX_S:
         cfg.move_alert_cooldown_s = int(round(c))
     v = get("alert_sound_file", None)
     if isinstance(v, str):

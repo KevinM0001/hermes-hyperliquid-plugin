@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from hl_desk import schema
-from hl_desk.config import DeskConfig, from_settings
+from hl_desk.config import MOVE_COOLDOWN_MAX_S, MOVE_PCT_MAX, DeskConfig, from_settings
 
 ROOT = Path(__file__).resolve().parent.parent
 KEYS = ("move_alert_5m_pct", "move_alert_1h_pct", "move_alert_cooldown_s", "alert_sound_file")
@@ -30,9 +30,12 @@ def _manifest_block(text: str, key: str) -> dict:
     return out
 
 
-def test_pct_dicts_keep_finite_non_negative_numbers_and_numeric_text():
-    raw = {"BTC": 1, "HYPE": "0.5", "SOL": 0, "ETH": "inf", "X": True, "Y": "garbage", "Z": -1, "default": 3}
-    want = {"BTC": 1.0, "HYPE": 0.5, "SOL": 0.0, "default": 3.0}
+def test_pct_dicts_keep_finite_numbers_from_0_to_100_and_numeric_text():
+    # a threshold above 100% can't be meant (a 100% move doubles the price): dropped like a bad value, the default applies
+    assert MOVE_PCT_MAX == 100.0 and MOVE_COOLDOWN_MAX_S == 86_400
+    raw = {"BTC": 1, "HYPE": "0.5", "SOL": 0, "ETH": "inf", "X": True, "Y": "garbage", "Z": -1, "default": 3,
+           "ONE": 100, "OVER": 100.01, "HUGE": 1e300, "TEXTHUGE": "1e400", "TEXTNAN": "nan"}
+    want = {"BTC": 1.0, "HYPE": 0.5, "SOL": 0.0, "default": 3.0, "ONE": 100.0}
     cfg = from_settings({"move_alert_5m_pct": dict(raw), "move_alert_1h_pct": dict(raw)}.get)
     assert cfg.move_alert_5m_pct == want and cfg.move_alert_1h_pct == want
     assert all(type(v) is float for v in cfg.move_alert_5m_pct.values())
@@ -44,7 +47,10 @@ def test_pct_dicts_keep_finite_non_negative_numbers_and_numeric_text():
 
 
 @pytest.mark.parametrize("raw, want", [("x", 1800), (True, 1800), (-5, 1800), (float("nan"), 1800), (float("inf"), 1800),
-                                       (900.0, 900), (0, 0), (1799.6, 1800), (60, 60)])
+                                       (900.0, 900), (0, 0), (1799.6, 1800), (60, 60),
+                                       # numeric text is accepted as the pct dicts accept it; above a day it is dropped
+                                       ("900", 900), ("1e3", 1000), ("nan", 1800), ("-5", 1800), (86400, 86400),
+                                       (86400.4, 1800), (86401, 1800), (1e15, 1800), (1e300, 1800), ("1e300", 1800)])
 def test_cooldown_parsing(raw, want):
     cfg = from_settings({"move_alert_cooldown_s": raw}.get)
     assert cfg.move_alert_cooldown_s == want and type(cfg.move_alert_cooldown_s) is int
@@ -88,6 +94,11 @@ def test_manifest_entries():
     assert json.loads(_manifest_block(text, "move_alert_1h_pct")["default"]) == s["pct_by_market_1h"]
     assert "throwback two-note uh-oh chime" in _manifest_block(text, "alert_sound_file")["description"]
     assert "0 turns the 5-minute rule off" in _manifest_block(text, "move_alert_5m_pct")["description"]
+    assert "0 to 100" in _manifest_block(text, "move_alert_5m_pct")["description"]
+    assert "0 to 100" in _manifest_block(text, "move_alert_1h_pct")["description"]
+    cooldown = _manifest_block(text, "move_alert_cooldown_s")["description"]
+    assert "0 to 86400" in cooldown and "starts the rule afresh" in cooldown
+    assert "click or key press" in _manifest_block(text, "alert_sound_file")["description"]
     # the plain-YAML scalar rule (tests/test_lifecycle.py) still holds for every line
     for n, ln in enumerate(text.splitlines(), 1):
         m = re.match(r"^\s*(?:- )?[A-Za-z_][\w-]*: (.+)$", ln)

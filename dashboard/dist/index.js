@@ -17666,7 +17666,8 @@
   // plays instead.
   function SoundControl(props) {
     const SOUND_TITLE = "Sound for new move alerts: off, the built-in throwback two-note uh-oh chime, or the file named in alert_sound_file. " +
-      "Browsers let a page play sound only after you click on it, so picking a sound here also plays a short preview. " +
+      "Browsers let a page play sound only after you click on it or press a key, so picking a sound here also plays a short preview. " +
+      "The (!) title prefix of a new alert stops as soon as this window is focused. " +
       "A tab in the background does not poll, so it sounds and flashes only while it is on screen (a visible but unfocused window counts); " +
       "alerts raised meanwhile appear in the banner when it comes back, without a sound. Only an alert the snapshot itself says is under a minute old sounds, once.";
     const mode = props.mode;
@@ -22488,6 +22489,7 @@
     const audio = useRef({ ctx: null, clip: null, url: null, loading: false });
     const flashUntil = useRef(0);
     const bannerIds = useRef("");
+    const customOkRef = useRef(false);   // whether the snapshot says the alert_sound_file would be served; no request for the clip otherwise
 
     const poll = useCallback(function (force) {
       if (!alive.current || document.hidden) return;
@@ -22626,6 +22628,7 @@
     function loadClip() {
       const a = audio.current;
       if (a.loading || a.url) return;
+      if (!customOkRef.current) return;   // the snapshot says the file isn't served: no request (and no 404 in the console); the chime plays instead
       if (!SDK || typeof SDK.authedFetch !== "function") { setClipState("failed"); return; }
       a.loading = true;
       setClipState("loading");
@@ -22649,11 +22652,15 @@
         if (alive.current) setClipState("failed");
       });
     }
-    // True when a sound was started or scheduled; false when the page has had no gesture yet (no audio context).
+    // True when a sound was started or scheduled; false when the page has had no gesture yet (no audio context). The
+    // custom clip counts only with a context too: without one the page has had no gesture, and a media play() outside
+    // a gesture is refused as well, its chime fallback silent, so the locked note would wrongly go away.
     function playSound(kind) {
       const a = audio.current;
       const ctx = a.ctx;
       try { if (ctx && ctx.state !== "running") { const p = ctx.resume(); if (p && p.catch) p.catch(noop); } } catch (e) { /* no resume */ }
+      if (kind === "custom" && !a.url) loadClip();
+      if (!ctx) return false;
       if (kind === "custom" && a.clip && a.url) {
         try {
           a.clip.currentTime = 0;
@@ -22662,8 +22669,6 @@
           return true;
         } catch (e) { /* fall through to the chime */ }
       }
-      if (kind === "custom" && !a.url) loadClip();
-      if (!ctx) return false;
       playChime(ctx);
       return true;
     }
@@ -22671,6 +22676,7 @@
       setSoundMode(mode);
       soundRef.current = mode;
       keepSound(mode);
+      if (mode === "off") setSoundLocked(false);   // nothing waits for a click any more
       if (mode !== "off") {
         ensureAudio();
         if (mode === "custom") { primeClip(); loadClip(); }
@@ -22678,7 +22684,9 @@
       }
     }
     function dismissMoves() {
-      playback.current = moveAlertDismiss(playback.current, moves.map(function (a) { return a.id; }));
+      // every alert the state keeps, not only the three on screen: the banner would otherwise refill from the kept ones
+      const s = playback.current;
+      playback.current = moveAlertDismiss(s, ((s && s.recent) || []).map(function (a) { return a.id; }));
       bannerIds.current = "";
       setMoves([]);
     }
@@ -22693,6 +22701,8 @@
         ((resp.deck[n] && resp.deck[n].events) || []).forEach(function (e) { if (e && e.type === "move") alerts.push(e); });
       });
       const customOk = !!(resp.alert_sound && resp.alert_sound.valid);
+      customOkRef.current = customOk;
+      if (customOk && soundRef.current === "custom" && audio.current.ctx && !audio.current.url) loadClip();   // the page had its click before a snapshot said the file is served
       const reduced = (function () {
         try { return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (e) { return false; }
       })();
@@ -22704,8 +22714,10 @@
       flashUntil.current = r.flash_until_ms || 0;
     }, [resp]);
 
-    // The title prefix "(!) " while a new alert flashes, reconciled once a second against whatever title the host has
-    // set (added when wanted and missing, stripped when the flash ends or this tab unmounts); no saved string.
+    // The title prefix "(!) " while a new alert flashes and this window lacks focus, reconciled once a second against
+    // whatever title the host has set (added when wanted and missing, stripped when the flash ends, the window gains
+    // focus or comes back on screen, or this tab unmounts); no saved string. A window that already has focus is never
+    // prefixed: the prefix is for the window the user isn't looking at.
     useEffect(function () {
       function fixTitle(want) {
         try {
@@ -22715,8 +22727,18 @@
           else if (!want && has) document.title = t.slice(4);
         } catch (e) { /* no document */ }
       }
-      const id = setInterval(function () { fixTitle(Date.now() < flashUntil.current); }, 1000);
-      return function () { clearInterval(id); fixTitle(false); };
+      function focused() { try { return !!(document.hasFocus && document.hasFocus()); } catch (e) { return false; } }
+      function seen() { flashUntil.current = 0; fixTitle(false); }
+      function visible() { try { if (!document.hidden) seen(); } catch (e) { /* no document */ } }
+      const id = setInterval(function () { fixTitle(Date.now() < flashUntil.current && !focused()); }, 1000);
+      window.addEventListener("focus", seen);
+      document.addEventListener("visibilitychange", visible);
+      return function () {
+        clearInterval(id);
+        window.removeEventListener("focus", seen);
+        document.removeEventListener("visibilitychange", visible);
+        fixTitle(false);
+      };
     }, []);
 
     // Sound needs a user gesture first: the first click or key press anywhere on the page creates the audio context
@@ -22844,7 +22866,7 @@
       "; showing snapshot " + resp.snapshot_id + " (received " + localClock(lastOkAt) + " local)" : null;
     return h("div", { className: "hd-root" },
       h(Banners, { resp: resp, noSnap: noSnap, gap: gap, pollErr: pollErr, lastOkAt: lastOkAt, hidden: hidden,
-        moves: moves, onDismissMoves: dismissMoves, soundLocked: soundLocked }),
+        moves: moves, onDismissMoves: dismissMoves, soundLocked: soundLocked && soundMode !== "off" }),
       h(Header, {
         resp: resp, noSnap: noSnap, gap: gap, selected: market, onMarket: chooseMarket, view: view, onView: chooseView,
         busy: busy, action: action, onControl: control, aged: aged, pollNote: pollNote,

@@ -107,15 +107,32 @@ def test_fires_at_the_threshold_not_below(px, fires):
         assert a["text"] == "BTC up 2.00% in 5 min: 100 -> 102 (threshold 2%)"
 
 
-def test_down_direction():
+@pytest.mark.parametrize("px, pct", [(97.0, -3.0), (98.0, -2.0)])      # 98.0: exactly the 2% threshold on the down side
+def test_down_direction(px, pct):
     desk, ms = _move_desk(thr5=2.0)
     ms.on_trades([trade("BTC", T0 + 15_001, 100.0, 1, "B", A, B, 1)], 0, T0 + 15_001)
-    ms.on_trades([trade("BTC", W1, 97.0, 1, "A", A, B, 2)], 0, W1)
+    ms.on_trades([trade("BTC", W1, px, 1, "A", A, B, 2)], 0, W1)
     a, = _moves(ms)
     _check_alert(a)
-    assert a["direction"] == "down" and a["move_pct"] == -3.0
-    assert a["text"] == "BTC down 3.00% in 5 min: 100 -> 97 (threshold 2%)"
+    assert a["direction"] == "down" and a["move_pct"] == pct
+    assert a["text"] == f"BTC down {abs(pct):.2f}% in 5 min: 100 -> {move_mod._fmt_px(px)} (threshold 2%)"
+    assert _w5(desk)["armed"] == {"up": True, "down": False}
     assert move_mod._fmt_px(103538.5) == "103,538.5" and move_mod._fmt_px(101200.0) == "101,200"
+
+
+def test_the_hour_rule_fires_at_exactly_its_threshold_in_both_directions():
+    w = T0 + 3_600_000
+    for px, side, below in ((103.5, "up", 103.49), (96.5, "down", 96.51)):
+        desk, ms = _move_desk(thr5=50, thr1h=3.5)
+        ms.on_trades([trade("BTC", T0 + 15_001, 100.0, 1, "B", A, B, 1)], 0, T0 + 15_001)
+        ms.on_trades([trade("BTC", w, px, 1, "B" if side == "up" else "A", A, B, 2)], 0, w)
+        a, = _moves(ms)
+        _check_alert(a)
+        assert a["window"] == "1h" and a["direction"] == side and abs(a["move_pct"]) == 3.5 and a["threshold_pct"] == 3.5
+        desk, ms = _move_desk(thr5=50, thr1h=3.5)
+        ms.on_trades([trade("BTC", T0 + 15_001, 100.0, 1, "B", A, B, 1)], 0, T0 + 15_001)
+        ms.on_trades([trade("BTC", w, below, 1, "B", A, B, 2)], 0, w)
+        assert _moves(ms) == []
 
 
 # --- 3: once per cooldown, the latch, the move at firing ------------------------------------------------------------
@@ -149,6 +166,20 @@ def test_once_per_cooldown_the_latch_and_the_move_at_firing():
     assert alerts[0]["id"] != alerts[1]["id"] and alerts[0]["move_pct"] == alerts[1]["move_pct"] == 2.0
     w5 = _w5(desk, 4 * NS)
     assert w5["armed"]["up"] is False and w5["cooldown_remaining_s"]["up"] == 1800.0
+
+
+def test_the_cooldown_one_millisecond_short_waits():
+    desk, ms = _move_desk(thr5=2.0)
+    _step(ms, W1, 102.0)
+    _step(ms, W1 + 59_000, 100.5)                             # below the threshold: re-armed
+    _step(ms, W1 + 1_799_999, 102.0)                          # 1 ms inside the cooldown: waits
+    assert len(_moves(ms)) == 1
+    w5 = _w5(desk)
+    assert w5["armed"]["up"] is True and w5["last_fired_ms"]["up"] == W1
+    assert w5["cooldown_remaining_s"]["up"] == 0.0           # one decimal; the rule itself compares whole milliseconds
+    _step(ms, W1 + 1_800_000, 102.0)                          # exactly elapsed: fires
+    alerts = _moves(ms)
+    assert len(alerts) == 2 and alerts[0]["raised_ms"] == W1 + 1_800_000
 
 
 def test_cooldown_zero_is_the_plain_latch():
@@ -196,6 +227,40 @@ def test_both_windows_are_independent():
     assert w1h["complete"] is False and w1h["buckets_covered"] == 20 and w1h["buckets_with_trades"] == 2
     assert w1h["move_pct"]["value"] is None and w1h["move_pct"]["reason"].startswith("window incomplete: 20 of 240 15 s buckets")
     assert w1h["armed"] == {"up": True, "down": True}
+
+
+def test_both_windows_fire_on_one_message_with_their_own_latches_and_ids():
+    desk, ms = _move_desk(thr5=2.0, thr1h=3.5)
+    w = T0 + 3_600_000
+    ms.on_trades([trade("BTC", T0 + 15_001, 100.0, 1, "B", A, B, 1)], 0, T0 + 15_001)     # the hour window's oldest bucket
+    ms.on_trades([trade("BTC", _s(w) + 1, 100.0, 1, "B", A, B, 2)], 0, _s(w) + 1)          # the 5m window's oldest bucket
+    ms.on_trades([trade("BTC", w, 104.0, 1, "B", A, B, 3)], 0, w)
+    alerts = _moves(ms)
+    assert [a["window"] for a in alerts] == ["1h", "5m"]      # newest first: the 5m rule is evaluated first, the 1h alert raised second
+    for a in alerts:
+        _check_alert(a)
+        assert a["move_pct"] == 4.0 and a["raised_ms"] == w and a["direction"] == "up"
+    assert alerts[1]["id"].endswith(f":{w}:1") and alerts[0]["id"].endswith(f":{w}:2") and alerts[0]["id"] != alerts[1]["id"]
+    assert alerts[1]["threshold_pct"] == 2.0 and alerts[0]["threshold_pct"] == 3.5
+    assert alerts[1]["basis"]["samples"] == 2 and alerts[0]["basis"]["samples"] == 3
+    wins = build(desk, 1 * NS)["markets"]["BTC"]["deck"]["move"]["windows"]
+    assert wins["5m"]["armed"] == {"up": False, "down": True} and wins["1h"]["armed"] == {"up": False, "down": True}
+    assert wins["5m"]["last_fired_ms"]["up"] == wins["1h"]["last_fired_ms"]["up"] == w
+
+
+def test_a_reversal_rearms_the_up_side_and_fires_the_down_side():
+    desk, ms = _move_desk(thr5=2.0)
+    _step(ms, W1, 102.0)
+    assert len(_moves(ms)) == 1
+    w = W1 + 60_000
+    ms.on_trades([trade("BTC", _s(w) + 1, 100.0, 1, "B", A, B, next(_TIDS)), trade("BTC", w, 97.0, 1, "A", A, B, next(_TIDS))], 0, w)
+    alerts = _moves(ms)
+    assert len(alerts) == 2 and alerts[0]["direction"] == "down" and alerts[0]["move_pct"] == -3.0 and alerts[0]["raised_ms"] == w
+    for a in alerts:
+        _check_alert(a)
+    w5 = _w5(desk)
+    assert w5["armed"] == {"up": True, "down": False} and w5["last_fired_ms"] == {"up": W1, "down": w}
+    assert w5["cooldown_remaining_s"] == {"up": 1740.0, "down": 1800.0}
 
 
 # --- 5, 6: thresholds per market, the default and 0 -----------------------------------------------------------------
@@ -283,6 +348,59 @@ def test_a_boundary_inside_a_connection_shows_in_the_very_next_build():
     assert len(_moves(ms)) == 1 and ms.move.prices.last[2] == 150.0 and len(ms.move.prices.buckets) == 1
 
 
+# --- 7c, 7d: a collector restart, an unaligned segment start --------------------------------------------------------
+
+def test_a_collector_restart_starts_the_rule_afresh():
+    """Runtime.restart() stops and starts the collector, which builds a new DeskState and new detectors: the buckets, the
+    latches, the cooldown clocks and the alert count start over under a new run id (a reconnect inside one run keeps the
+    clocks: test_a_gap_empties_the_window_rearms_and_keeps_the_cooldown_clock). So a move still at or above its threshold
+    fires again at the first complete window after the restart, inside the old run's cooldown."""
+    desk, ms = _move_desk(thr5=2.0)
+    _step(ms, W1, 102.0)
+    first, = _moves(ms)
+    assert ms.move.state["5m"]["up"] == {"armed": False, "fired_at_ms": W1}
+    t_restart = T0 + 310_000
+    desk2 = make_desk(move_alert_5m_pct={"BTC": 2.0}, move_alert_1h_pct={"BTC": 0}, move_alert_cooldown_s=1800)    # the start after the restart
+    ms2 = desk2.markets["BTC"]
+    det = ms2.move
+    assert det.state == {w: {s: {"armed": True, "fired_at_ms": None} for s in ("up", "down")} for w in ("5m", "1h")}
+    assert det.n == 0 and det.prices.buckets == {} and det.prices.last is None and det.run_id == desk2.run_id != desk.run_id
+    open_segment(ms2, t_restart)
+    w = t_restart + 300_000                                   # the first complete 5m window after the restart
+    _step(ms, w, 102.0)
+    _step(ms2, w, 102.0)
+    assert _moves(ms) == [first]                              # the running desk: disarmed by the sustained move, nothing new
+    second, = _moves(ms2)
+    _check_alert(second)
+    assert second["raised_ms"] == w and W1 < w < W1 + 1_800_000 and second["id"].split(":")[1] == desk2.run_id
+    assert second["id"].endswith(":1") and second["basis"]["segment_start_ms"] == t_restart and second["move_pct"] == 2.0
+    w5 = _w5(desk2)
+    assert w5["last_fired_ms"] == {"up": w, "down": None} and w5["cooldown_remaining_s"] == {"up": 1800.0, "down": 0}
+
+
+def test_an_unaligned_segment_start_excludes_the_straddling_buckets_counted_trades():
+    """The window is whole 15 s buckets that start after the segment start: a counted trade in the bucket the segment start
+    falls into is in the store's window (hl_desk.trades) but enters neither samples nor price_from, so the alert's from_ms
+    is at or after window_start_ms, which is after segment_start_ms (the README's 'oldest whole 15 s bucket inside the
+    current coverage segment')."""
+    desk = make_desk(move_alert_5m_pct={"BTC": 2.0}, move_alert_1h_pct={"BTC": 0})
+    ms = desk.markets["BTC"]
+    seg = T0 + 7_000
+    open_segment(ms, seg)
+    ms.on_trades([trade("BTC", T0 + 8_000, 90.0, 1, "B", A, B, next(_TIDS))], 0, T0 + 8_000)       # counted, in the straddling bucket
+    ms.on_trades([trade("BTC", T0 + 15_001, 100.0, 1, "B", A, B, next(_TIDS))], 0, T0 + 15_001)
+    ms.on_trades([trade("BTC", W1, 102.0, 1, "B", A, B, next(_TIDS))], 0, W1)
+    counted = ms.store.window(seg, W1, start_inclusive=False)
+    assert len(counted) == 3 and counted[0].px == 90.0        # the store counted all three
+    a, = _moves(ms)
+    _check_alert(a)
+    assert a["price_from"] == 100.0 and a["from_ms"] == T0 + 15_001 and a["move_pct"] == 2.0 and a["basis"]["samples"] == 2
+    assert a["basis"]["segment_start_ms"] == seg < a["window_start_ms"] == T0 + 15_000 <= a["from_ms"]
+    w5 = _w5(desk)
+    assert w5["samples"] == 2 and w5["buckets_with_trades"] == 2 and w5["price_from"]["value"] == 100.0 and w5["from_ms"] == T0 + 15_001
+    assert w5["window_start_ms"] == T0 + 15_000 and w5["complete"] is True and w5["buckets_covered"] == 20
+
+
 # --- 8: late trades -------------------------------------------------------------------------------------------------
 
 def test_a_late_trade_never_withdraws_or_edits_an_alert():
@@ -354,6 +472,34 @@ def test_node_mode_keeps_move_alerts_and_drops_public_bursts():
     a, = _moves(ms)
     out = ms._node_events(ms.deck.events_list(), None, None, (W1, 0))
     assert [e for e in out if e["type"] == "move"] == [a]
+
+
+def test_node_mode_keeps_move_alerts_beside_node_bursts_sorted_by_time(monkeypatch):
+    """_node_events with a node client: the move alert (unchanged) and the node bursts from the client's rule, re-sorted by
+    at_ms. The client is a stand-in with one burst; the flow family's meta comes from a stub judged UNKNOWN, so the burst
+    carries node_activity unavailable with the reason (the shape hl_desk.node.panels gives a family that isn't usable)."""
+    import types
+    from hl_desk.node import panels
+    desk, ms = _move_desk(thr5=2.0, burst_min_usd={"BTC": 1.0})
+    ms.node_bursts = True
+    _step(ms, W1, 102.0)
+    a, = _moves(ms)
+    burst_at = W1 + 10_000                                    # after the move alert: sorted first although appended after it
+    meta = {"provenance": {"source": "stand-in"}, "freshness": {"state": "UNKNOWN", "reason": "stand-in"}}
+    burst = {"type": "burst", "market": "BTC", "at_ms": burst_at, "at": iso_ms(burst_at), "side": "buying", "stream": "node fills",
+             "text": "BTC buying burst", "window_start_ms_exclusive": burst_at - 60_000, "window_end_ms": burst_at, "executions": 3,
+             "activity": {"dropped": True}}
+    client = types.SimpleNamespace(markets={"BTC": types.SimpleNamespace(flow=types.SimpleNamespace(bursts=types.SimpleNamespace(events=[burst])))})
+    monkeypatch.setattr(panels, "flow_meta", lambda c, m, *now: dict(meta))
+    out = ms._node_events(ms.deck.events_list(), client, None, (W1, 0))
+    kinds = [(e["type"], e["at_ms"]) for e in out if e["type"] in ("burst", "move")]
+    assert kinds == [("burst", burst_at), ("move", W1)]
+    assert [e for e in out if e["type"] == "move"] == [a]
+    nb, = [e for e in out if e["type"] == "burst"]
+    assert "activity" not in nb and nb["text"] == "BTC buying burst"
+    assert nb["node_activity"] == {"stream": "node fills", "available": False, "reason": "node fills UNKNOWN: stand-in"} | meta
+    assert [e["at_ms"] for e in out] == sorted((e["at_ms"] for e in out), reverse=True)
+    json.dumps(out)
 
 
 # --- 11, 12: the snapshot, hl_alerts and serving time ---------------------------------------------------------------
@@ -441,6 +587,9 @@ def test_schema_defines_the_move_alert():
     assert "from_time" in m["event"] and "received_ms" in m["event"] and "receipt_delay_ms" in m["event"]
     assert "late_trades_in_message" in m["event"] and "never the keys from or to" in m["event"]
     assert "no coverage segment yet" in m["completeness_rule"] and "window incomplete:" in m["completeness_rule"]
+    assert "no counted trade in the window yet" in m["completeness_rule"]       # the block's third reason (move.py block)
+    assert "starts the rule afresh" in m["reset_rule"] and "new run id" in m["reset_rule"]   # a collector restart
+    assert "0 to 100 percent" in m["config"] and "0 to 86400 s" in m["config"]
     assert any(c.startswith("1.4.0 (decision of Nov 24): alerts.move") for c in s["changes"])
     assert move_mod.WINDOWS == (("5m", 300_000), ("1h", 3_600_000)) and move_mod.BUCKET_MS == 15_000
     assert move_mod.RETAIN_MS == 3_615_000 and move_mod.NO_SEGMENT == "no coverage segment yet"
@@ -466,6 +615,17 @@ def test_docs_name_the_settings_the_route_and_the_words():
     skill = texts["skills/hyperliquid-commentary/SKILL.md"]
     assert "| move (public trades) |" in skill and "- Move alert:" in skill and "or a move alert" in skill
     assert "`deck.move`" in texts["docs/SNAPSHOT.md"] and "| move" in texts["docs/SNAPSHOT.md"]
+    assert "`schema/metrics.v1.json` (v" + schema.load()["version"] + ")" in texts["README.md"]
+    for rel in ("README.md", "docs/SNAPSHOT.md", "plugin.yaml", "schema/metrics.v1.json"):
+        assert "starts the rule afresh" in texts[rel], rel        # what a collector restart does to the cooldown
+    for rel in ("docs/SNAPSHOT.md", "schema/metrics.v1.json"):
+        assert "no counted trade in the window yet" in texts[rel], rel
+    for rel in ("README.md", "plugin.yaml"):
+        assert "click or key press" in texts[rel], rel
+    for rel in ("README.md", "docs/ENDPOINTS.md"):
+        assert "final path component" in texts[rel] and "parent directories are followed" in texts[rel], rel
+    assert "no audio file is bundled" in texts["README.md"] and "already has focus is never prefixed" in texts["README.md"]
+    assert "oldest whole 15 s bucket inside the current coverage segment" in texts["README.md"]
 
 
 # --- 15: replay -----------------------------------------------------------------------------------------------------

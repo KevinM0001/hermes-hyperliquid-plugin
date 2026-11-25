@@ -29,6 +29,7 @@ REASONS = {
     "symlink": "a symbolic link isn't served; name the file itself",
     "dangling": "a symbolic link isn't served; name the file itself",
     "fifo": "not a regular file",
+    "nul": "the file can't be read (not found or no permission)",      # a path the OS can't take (an embedded NUL character)
 }
 
 
@@ -53,6 +54,7 @@ def files(tmp_path):
     if hasattr(os, "mkfifo"):
         os.mkfifo(d / "pipe.wav")                             # no writer is ever attached
         out["fifo"] = d / "pipe.wav"
+    out["nul"] = str(d) + "/n\x00l.wav"                       # os.open raises ValueError, not OSError, on it
     return out
 
 
@@ -112,6 +114,36 @@ def test_valid_file_check_and_read(files):
     assert alert_sound.check(str(exactly))["valid"] is True
     data, media, err = alert_sound.read(str(exactly))
     assert err is None and media == "audio/mpeg" and len(data) == alert_sound.MAX_BYTES
+
+
+def test_a_file_behind_a_symlinked_parent_directory_is_served(route, files, monkeypatch):
+    """O_NOFOLLOW refuses a symbolic link only as the final path component: a link in a parent directory is followed, as
+    macOS's /tmp and /var (links into /private) are, so a hardening by realpath comparison would refuse every path under
+    them. The path is the operator's own setting, never the client's."""
+    valid = files["valid"]
+    linkdir = valid.parent.parent / "linkdir"
+    try:
+        os.symlink(valid.parent, linkdir, target_is_directory=True)
+    except (OSError, NotImplementedError, AttributeError):
+        pytest.skip("this platform can't make a directory symlink")
+    p = str(linkdir / valid.name)
+    assert alert_sound.check(p) == {"configured": True, "valid": True, "reason": None, "media_type": "audio/wav", "size_bytes": 1024}
+    assert alert_sound.read(p) == (valid.read_bytes(), "audio/wav", None)
+    client, rt = route
+    _configure(monkeypatch, p)
+    r = client.get(URL)
+    assert r.status_code == 200 and r.content == valid.read_bytes()
+
+
+def test_a_check_that_raises_never_fails_the_desk_start(monkeypatch):
+    """DeskState runs check() inside Collector.__init__, inside Runtime.start() after the collector lock: an exception there
+    becomes the plain unreadable refusal, not a failed start."""
+    def boom(path):
+        raise RuntimeError("x")
+    monkeypatch.setattr(alert_sound, "check", boom)
+    al = make_desk(alert_sound_file="/x.wav").alert_sound
+    assert al["configured"] is True and al["valid"] is False and al["reason"] == alert_sound.R_UNREADABLE
+    assert al["media_type"] is None and al["size_bytes"] is None and isinstance(al["checked_at"], str)
 
 
 def test_read_refuses_a_file_that_grew_past_the_cap_while_read(files, monkeypatch):
