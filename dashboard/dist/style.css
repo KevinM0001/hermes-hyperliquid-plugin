@@ -260,6 +260,12 @@
 .hd-tone-text-bad { color: #FFB3B6; }
 .hd-tone-text-info { color: #C9D6FF; }
 .hd-tone-text-dim { color: var(--hd-muted); }
+/* late: node data behind the chain and delayed public data, shown in the panel's own colour with a label (release 1.1.0);
+   dim is for absent data. */
+.hd-tone-late { color: var(--hd-text-2); border-color: var(--hd-line); }
+.hd-tone-late .hd-dot { background: var(--hd-text-2); }
+.hd-sdot.hd-tone-late { background: var(--hd-text-2); }
+.hd-tone-text-late { color: var(--hd-text-2); }
 .hd-pill {
   display: inline-block; margin-left: 6px; font: 600 9.5px/1 var(--hd-mono); letter-spacing: .04em;
   padding: 3px 5px; border-radius: 3px; background: var(--hd-track); color: var(--hd-text-2); vertical-align: 1px;
@@ -508,7 +514,7 @@
 .hd-slot-funding { width: 160px; }
 .hd-slot-oi { width: 150px; }
 .hd-slot-vol { width: 145px; }
-.hd-late { font-size: 11px; }
+.hd-late { font-size: 11px; color: var(--hd-text-2); } /* the as-of line and the brief's node-feed sentence: late, not absent */
 /* what the node sees */
 /* A thinner brief (Kevin, Nov 10): tighter lines, and it folds to its one-line verdict. */
 .hd-brief { display: flex; flex-direction: column; gap: 3px; }

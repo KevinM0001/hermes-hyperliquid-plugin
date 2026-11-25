@@ -81,8 +81,9 @@
     "IMPACT": "impact", "PRESSURE": "pressure", "NET FLOW": "net_flow_usd",
     "MOVE": "move_bps", "VOLUME": "volume_usd"
   };
+  // delayed: shown in the normal tone with a label, like late node data (release 1.1.0); stale stays amber.
   const STATUS_TONE = {
-    fresh: "ok", stale: "warn", delayed: "warn", unverified: "info", warming_up: "info",
+    fresh: "ok", stale: "warn", delayed: "late", unverified: "info", warming_up: "info",
     disconnected: "bad", stopped: "bad", missing: "dim", expired: "warn"
   };
 
@@ -1411,7 +1412,8 @@
   //   ladder's numbers; live and replay never share a panel, and the replay is never started by the tab.
 
   const NODE_FAMILIES = ["book", "triggers", "depth", "bands", "flow"];
-  const FAMILY_TONE = { LIVE: "ok", REPLAY: "replay", STALE: "dim", BEHIND: "dim", DELAYED: "dim", UNKNOWN: "info", INVALID: "bad" };
+  // late: shown in the normal tone with a label; dim is reserved for absent data (release 1.1.0).
+  const FAMILY_TONE = { LIVE: "ok", REPLAY: "replay", STALE: "late", BEHIND: "late", DELAYED: "late", UNKNOWN: "info", INVALID: "bad" };
   // A hosted relay adds: idle (node data paused, nothing on screen used it), full (at capacity), stopped (switched
   // off by its operator); each comes with the plugin's plain reason beside the chip.
   const CONN_TONE = { connected: "ok", connecting: "warn", disconnected: "bad", refused: "bad", dropped: "bad",
@@ -1429,28 +1431,73 @@
   const HEAT_MID = "#E0E0E0";
 
   function famTone(s) { return FAMILY_TONE[s] || "dim"; }
-  // BEHIND is shown as DELAYED: since Nov 8 it means the node feed's averaged delay is above the delayed limit.
-  // Late node data reads "delayed" quietly (Kevin, Nov 10): BEHIND and STALE are one word in a muted tone, and the
-  // delay itself is shown beside it where the family carries one (famDelay), counting up as the snapshot ages.
-  // Where a node panel implies the present (the book's depth, the walls, the stop map, the fills), a late family says
-  // "as of the node's book at <block time>, <delay> behind" (Kevin, Nov 10; the Plugin session's wording).
+
+  // <pure:lateLabel> One phrase per node family state (release 1.1.0, the owner's rule: delayed data is shown in the
+  // normal tone with a quiet label; dim is for absent data). lateLabel gives the panel chip's phrase, lateWord the
+  // node strip's bare word (the figure sits in its own field there), lateTone the tone. LIVE, REPLAY and UNKNOWN
+  // (reserved) are their own token; INVALID reads "loading" (info) while the first snapshot is awaited and INVALID
+  // (bad) otherwise; BEHIND and STALE read "delayed <d>", "catching up, <d> behind" while the feed replays what it
+  // buffered, "measuring delay" before the first timed watermark, "stale: no watermark for N s" after that, else
+  // "delayed" / "stale"; a family status carrying the feed connection's state appends ", feed <state>". The block
+  // reads FAMILY_TONE (declared above) and nothing else, so the test can run it under node.
+  function lateNum(v) { return typeof v === "number" && isFinite(v); }
+  function latePad(n) { return (n < 10 ? "0" : "") + n; }
+  function lateFigure(ms) {
+    const s = ms / 1000;
+    if (s < 60) return s.toFixed(0) + " s";
+    if (s < 3600) return Math.floor(s / 60) + "m " + latePad(Math.floor(s % 60)) + "s";
+    return Math.floor(s / 3600) + "h " + latePad(Math.floor((s % 3600) / 60)) + "m";
+  }
+  function lateLoading(state, f) {
+    return state === "INVALID" && !!f && typeof f.reason === "string" &&
+      (f.reason.indexOf("no snapshot yet") === 0 || f.reason.indexOf("no data for this market from this source yet") === 0 || f.reason.indexOf("partition replaced") === 0);
+  }
+  function lateFeed(f) { return f && typeof f.connection === "string" && f.connection !== "connected" ? ", feed " + f.connection : ""; }
+  function lateLabel(state, f) {
+    if (!state) return "?";
+    if (state === "INVALID") return lateLoading(state, f) ? "loading" : "INVALID";
+    if (state === "LIVE") return "LIVE" + lateFeed(f);
+    if (state !== "BEHIND" && state !== "STALE") return state;
+    const x = f || {};
+    let t;
+    if (lateNum(x.delay_ms)) t = x.catching_up ? "catching up, " + lateFigure(x.delay_ms) + " behind" : "delayed " + lateFigure(x.delay_ms);
+    else if (x.measuring) t = "measuring delay";
+    else if (lateNum(x.no_watermark_ms)) t = "stale: no watermark for " + Math.round(x.no_watermark_ms / 1000) + " s";
+    else t = state === "BEHIND" ? "delayed" : "stale";
+    return t + lateFeed(f);
+  }
+  function lateWord(state, f) {
+    if (!state) return "?";
+    if (state !== "BEHIND" && state !== "STALE") return state;
+    const x = f || {};
+    if (lateNum(x.delay_ms)) return x.catching_up ? "catching up" : "delayed";
+    return x.measuring ? "measuring" : "stale";
+  }
+  function lateTone(state, f) { return lateLoading(state, f) ? "info" : (FAMILY_TONE[state] || "dim"); }
+  // </pure:lateLabel>
+
+  // BEHIND is shown as "delayed": since Nov 8 it means the node feed's averaged delay is above the delayed limit.
+  // Late node data keeps the normal tone with a quiet label (the owner's rule of Nov 24, release 1.1.0): BEHIND and
+  // STALE read "delayed <d>" (or "catching up, <d> behind") in the panel's own colour, the figure inside the label and
+  // counting up as the snapshot ages; the muted tone is for absent data only. Where a node panel implies the present
+  // (the book's depth, the walls, the stop map, the fills), a late family says "as of the node's book at <block time>,
+  // <delay> behind" (the wording of Nov 10), and only when it carries a figure to say it with.
   function lateNote(v, fam, what) {
     const f = g(v, "families", fam);
     if (!f || (f.state !== "BEHIND" && f.state !== "STALE")) return null;
+    if (!isNum(f.delay_ms)) return null;
     const conn = g(v, "connection", "state");
     const at = isNum(f.watermark_block_time_ms) ? hms(f.watermark_block_time_ms) + "Z" : "its last block";
-    const left = isNum(f.delay_ms) ? (f.delay_ms >= 60000 ? dur(f.delay_ms) : (f.delay_ms / 1000).toFixed(0) + " s") : null;
-    // A feed replaying what it buffered (a fresh connection, a reconnect) is loading, not lagging (Kevin, Nov 11).
-    if (f.catching_up && left) return "catching up: the node's " + (what || "book") + " at " + at + ", " + left + " behind and falling";
-    const behind = left ? left + " behind" : "behind";
-    return "as of the node's " + (what || "book") + " at " + at + ", " + behind + (conn && conn !== "connected" ? " (feed " + conn + ")" : "");
+    const left = f.delay_ms >= 60000 ? dur(f.delay_ms) : (f.delay_ms / 1000).toFixed(0) + " s";
+    // A feed replaying what it buffered (a fresh connection, a reconnect) is loading, not lagging (Nov 11).
+    if (f.catching_up) return "catching up: the node's " + (what || "book") + " at " + at + ", " + left + " behind and falling";
+    return "as of the node's " + (what || "book") + " at " + at + ", " + left + " behind" + (conn && conn !== "connected" ? " (feed " + conn + ")" : "");
   }
   function LateLine(props) {
     const t = lateNote(props.v, props.fam || "book", props.what);
-    return t ? h("span", { className: "hd-dim hd-late", title: "the node feed ran behind the chain; the numbers are the node's at that block, not now" }, t) : null;
+    return t ? h("span", { className: "hd-late", title: "the figures are the node's at this block time; the node feed can run behind the chain, especially in busy sessions" }, t) : null;
   }
-  function famLabel(s, f) { return f && f.catching_up && (s === "BEHIND" || s === "STALE") ? "catching up" : (s === "BEHIND" || s === "STALE" ? "delayed" : (s || "?")); }
-  function famDelay(f) { return f && (f.state === "BEHIND" || f.state === "STALE") && isNum(f.delay_ms) ? " \u00b7 " + (f.delay_ms >= 60000 ? dur(f.delay_ms) : (f.delay_ms / 1000).toFixed(0) + " s") : ""; }
+  function famLabel(s, f) { return lateLabel(s, f); }
   function famOk(f) { return !!f && (f.state === "LIVE" || f.state === "REPLAY"); }
   // A view from a configured node source always names its provenance; the "no node feed" placeholder doesn't.
   function nodeOn(v) { return !!(v && v.provenance); }
@@ -1534,14 +1581,17 @@
     if (isNum(f.applied_through)) out.push("applied through seq " + f.applied_through);
     if (isNum(f.watermark_age_ms)) out.push("last watermark received " + secs(f.watermark_age_ms / 1000) + " before the snapshot was built");
     if (isNum(f.source_age_ms)) out.push("source block age " + dur(f.source_age_ms));
+    if (isNum(f.clock_skew_ms)) out.push("clock skew " + (f.clock_skew_ms / 1000).toFixed(1) + " s (counted in the delay)");
+    if (f.measuring) out.push("measuring the delay before the first timed watermark");
+    if (typeof f.connection === "string") out.push("feed connection: " + f.connection);
     return out.join("\n");
   }
 
   function FamChip(props) {
     const f = props.f;
     if (!f) return h("span", { className: "hd-chip hd-tone-dim" }, props.name + ": not in snapshot");
-    return h("span", { className: "hd-chip hd-tone-" + famTone(f.state), title: famTitle(props.name, f) },
-      h("span", { className: "hd-dot", "aria-hidden": "true" }), props.name + " \u00b7 " + famLabel(f.state, f) + famDelay(f));
+    return h("span", { className: "hd-chip hd-tone-" + lateTone(f.state, f), title: famTitle(props.name, f) },
+      h("span", { className: "hd-dot", "aria-hidden": "true" }), props.name + " \u00b7 " + famLabel(f.state, f));
   }
 
   function FamChips(props) {
@@ -1551,10 +1601,13 @@
     }));
   }
 
-  // The reasons of families that aren't LIVE or REPLAY, written out (not only on hover).
+  // The reasons of families that aren't LIVE or REPLAY, written out (not only on hover). A late family with a figure,
+  // or one measuring its delay, is skipped: its chip and the as-of line carry it (release 1.1.0).
   function FamNotes(props) {
     const fams = props.fams || {};
-    const list = (props.names || NODE_FAMILIES).filter(function (n) { return fams[n] && !famOk(fams[n]); });
+    const list = (props.names || NODE_FAMILIES).filter(function (n) {
+      return fams[n] && !famOk(fams[n]) && !((fams[n].state === "BEHIND" || fams[n].state === "STALE") && (isNum(fams[n].delay_ms) || fams[n].measuring));
+    });
     if (!list.length) return null;
     // Families with the same state and reason are written once, named together.
     const groups = [];
@@ -1566,8 +1619,8 @@
       else groups.push({ key: key, names: [n], state: f.state, reason: f.reason || "no reason given" });
     });
     return h("div", { className: cx("hd-fresh-notes", props.pad && "hd-pad hd-pad-tight") }, groups.map(function (gr) {
-      return h("div", { key: gr.key, className: "hd-tone-text-" + famTone(gr.state) },
-        h("b", null, gr.names.join(", ") + " " + famLabel(gr.state, fams[gr.names[0]]) + famDelay(fams[gr.names[0]]) + ": "), gr.reason);
+      return h("div", { key: gr.key, className: "hd-tone-text-" + lateTone(gr.state, fams[gr.names[0]]) },
+        h("b", null, gr.names.join(", ") + " " + famLabel(gr.state, fams[gr.names[0]]) + ": "), gr.reason);
     }));
   }
 
@@ -1629,25 +1682,35 @@
   // Since Kevin's review of Nov 11 the strip shows the figure and its chip only: what the delay is (the watermark's
   // age, the averaging window, the delayed and stale limits, as served) sits on the chip's hover and, in words, in
   // the page's bottom legend; nothing is written out on the card.
-  function delayNote(d) {
+  // The chip's hover (release 1.1.0): what the delay is, the limits that label it, that late data stays on screen,
+  // the clock-skew correction when one is counted, and the connection's "clock ahead" note when the plugin set one.
+  function delayNote(d, skew) {
     const s = function (ms) { return isNum(ms) ? (ms / 1000) + " s" : "?"; };
     return "the age of the node feed's latest watermark (the feed's marker that everything through block N at time T has been sent), averaged over " +
-      s(d.window_ms) + "; shown as delayed above " + s(d.delayed_after_ms) + " and stale above " + s(d.stale_after_ms);
+      s(d.window_ms) + "; labelled delayed above " + s(d.delayed_after_ms) + " and stale above " + s(d.stale_after_ms) + "; late data stays on screen with its label" +
+      (isNum(d.clock_skew_ms) ? "; clock skew " + (d.clock_skew_ms / 1000).toFixed(1) + " s counted in the delay" : "") +
+      (skew && typeof skew.ahead_note === "string" ? "\n" + skew.ahead_note : "");
   }
+  // The strip's chip is a bare word (lateWord): the figure beside it is the node feed delay, as the row's key says.
+  // With the connection down the chip reads "disconnected" in the connection's tone and the figure stays the delay.
+  // Before the first timed watermark the block is unavailable with `measuring`: the chip reads "measuring" (late
+  // tone), the value is a dash and the plugin's reason is written beside it in the same tone, not muted.
   function DelayBar(props) {
     const d = props.delay;
     const live = props.nodeOn && d && d.available;
     const down = props.conn && props.conn !== "connected" && props.conn !== "state not in snapshot";
-    const label = live ? (down ? "disconnected \u00b7 last data " + (d.delay_ms >= 60000 ? dur(d.delay_ms) : (d.delay_ms / 1000).toFixed(0) + " s") + " ago" : famLabel(d.state, d)) : null;
-    const value = live ? (d.delay_ms / 1000).toFixed(1) + " s" : "\u2013";
+    const measuring = !!(!live && props.nodeOn && d && d.measuring);
+    const tone = live ? (down ? (CONN_TONE[props.conn] || "bad") : famTone(d.state)) : (measuring ? "late" : null);
+    const label = live ? (down ? "disconnected" : lateWord(d.state, d)) : (measuring ? "measuring" : null);
+    const value = live && isNum(d.delay_ms) ? (d.delay_ms / 1000).toFixed(1) + " s" : "\u2013";
     const why = !props.nodeOn ? "no node feed configured" : !d ? "the node delay isn't in this snapshot" :
       d.available ? null : (d.reason || "not available");
     return h("div", { className: "hd-delaybar", role: "status", "aria-live": "off" },
       h("span", { className: "hd-delaybar-k" }, "Node feed delay"),
-      h("b", { className: cx("hd-delaybar-v", live && "hd-tone-text-" + famTone(d.state)) }, value),
-      h("span", { className: "hd-delaybar-state" }, live ? h("span", { className: "hd-chip hd-tone-" + famTone(d.state), title: [d.reason, delayNote(d)].filter(Boolean).join("\n") },
+      h("b", { className: cx("hd-delaybar-v", live && "hd-tone-text-" + tone) }, value),
+      h("span", { className: "hd-delaybar-state" }, label ? h("span", { className: "hd-chip hd-tone-" + tone, title: [d.reason, delayNote(d, props.skew)].filter(Boolean).join("\n") },
         h("span", { className: "hd-dot", "aria-hidden": "true" }), label) : null),
-      live ? null : h("span", { className: "hd-delaybar-sub hd-dim" }, why),
+      live ? null : h("span", { className: cx("hd-delaybar-sub", measuring ? "hd-late" : "hd-dim") }, why),
       h("span", { className: cx("hd-delaybar-note", (props.aged || props.pollNote) && "hd-tone-text-warn"),
         title: [props.pollNote, props.aged].filter(Boolean).join("\n") },
         props.pollNote ? props.pollNote + (props.aged ? " \u00b7 " : "") : "",
@@ -1700,6 +1763,9 @@
     const rep = ns ? ns.replay : null;
     const conn = (live && live.connection) || {};
     const cstate = conn.state || "state not in snapshot";
+    // The connection's clock judgement (release 1.1.0): a clock behind the producer's is a chip and a correction
+    // counted in the delay, never a reason to withhold; its note says what was measured and on which lines.
+    const skew = (live && live.skew) || null;
     // Kevin's review of Nov 11: the card keeps the connection (state, since, source; never a local path, the Nov 9
     // audit) and the delay. The configured settings, the producer epoch and the session stay in the data and the
     // tools; the families' chips and notes are on each node panel, beside its title.
@@ -1712,10 +1778,14 @@
           conn.reason ? h("span", { className: cx("hd-nodestrip-why", "hd-tone-text-" + (CONN_TONE[cstate] || "warn")) }, conn.reason) : null,
           isNum(conn.since_wall_ms) ? h("span", { className: "hd-prov-item" }, "since " + hms(conn.since_wall_ms) + " UTC") : null,
           isNum(conn.retry_in_s) ? h("span", { className: "hd-prov-item" }, "retry in " + conn.retry_in_s + " s") : null,
-          h("span", { className: "hd-prov-item" }, "source " + (live.source ? srcLabel(live.source) : "not in snapshot")))
+          h("span", { className: "hd-prov-item" }, "source " + (live.source ? srcLabel(live.source) : "not in snapshot")),
+          skew && skew.suspected && isNum(skew.behind_ms) ? h("span", { className: "hd-chip hd-tone-late", title: skew.note || "" },
+            h("span", { className: "hd-dot", "aria-hidden": "true" }),
+            "clock skew " + (skew.behind_ms / 1000).toFixed(1) + " s" +
+            (isNum(skew.last_sample_age_ms) && isNum(skew.window_ms) && skew.last_sample_age_ms > skew.window_ms ? " \u00b7 judged on lines received " + Math.round(skew.last_sample_age_ms / 1000) + " s ago" : "")) : null)
           : h(Unavailable, { reason: (v && !nodeOn(v) && v.reason) || (ns ? NO_NODE : "needs node mode: the node status isn't in this snapshot") })),
       // The node feed's delay (the latest watermark's age, 5 s average): in this strip since Nov 9, no longer a bar of its own.
-      h(DelayBar, { delay: props.delay, nodeOn: true, conn: cstate }),
+      h(DelayBar, { delay: props.delay, nodeOn: true, conn: cstate, skew: skew }),
       h(FullMarketLine, { live: live, market: props.market, conn: cstate, onClaim: props.onClaim }),
       live && v && v.available === false ? h("div", { className: "hd-small" }, h(Unavailable, { reason: props.market + ": " + v.reason })) : null,
       rep ? h("div", { className: "hd-nodestrip-line hd-small" },
@@ -2265,7 +2335,9 @@
           "clusters, quoted as the plugin wrote them. Where orders report no size (whole-position stops and take-profits), every money figure and ratio is a lower bound and says so; " +
           "a band whose orders are all unsized shows no number, never a 0. This is a census of the engine's memory at the book time, not a history scan, and nothing here is a liquidation level."),
         ok ? h("p", { className: "hd-dim" }, [rules.band, rules.notional, rules.walk, rules.clusters, rules.accounts].filter(Boolean).join(" ")) : null),
-      sub: h("span", { className: "hd-dim" }, (ok && mp.as_of ? (mp.as_of.note || "") + (isNum(mp.as_of.block) ? " Block " + mp.as_of.block + "." : "") + " \u00b7 " : "") + "the figures refresh every 10 s"),
+      // A muted caption, not a lateness line: the census sentence, the block, and that the figures are held 10 s at a
+      // time (useHeld above); the panel's as-of line is the status row's LateLine.
+      sub: h("span", { className: "hd-dim" }, [ok && mp.as_of ? mp.as_of.note : null, ok && mp.as_of && isNum(mp.as_of.block) ? "block " + mp.as_of.block : null, "updated in 10 s steps"].filter(Boolean).join(" \u00b7 ")),
       badges: h(NodeProv, { v: v, what: "triggers + L4 book" }),
       status: h(NodeStatus, { v: v, fams: ["triggers", "book", "bands"], extra: h(LateLine, { v: v, fam: "book" }) })
     },
@@ -2348,7 +2420,7 @@
     });
     if (verdict) lines.push({ k: "watch", el: h(Fragment, null, h("span", { className: "hd-chip hd-tone-" + (WATCH_TONE[verdict.tone] || "dim") }, verdict.label), " " + verdict.text) });
     const late = lateNote(v, "book") || lateNote(v, "flow", "fills");
-    if (late && lines.length) lines.push({ k: "node feed", el: h("span", { className: "hd-dim" }, late + "; the node information can run behind, especially in busy sessions") });
+    if (late && lines.length) lines.push({ k: "node feed", el: h("span", { className: "hd-late" }, late + "; the node information can run behind, especially in busy sessions") });
     // With the node families lapsed, the card says so in one line rather than disappearing (the screen keeps its shape).
     if (!lines.length) {
       const why = (fm && fm.available === false && fm.reason) || (st && st.available === false && st.reason) || (v.families && v.families.book && v.families.book.reason) || null;
@@ -2362,7 +2434,7 @@
     if (!open) {
       const pick = lines.filter(function (ln) { return ln.k === "watch"; })[0] || lines[0];
       shown = [late && pick.k !== "node feed"
-        ? { k: pick.k, el: h(Fragment, null, pick.el || pick.t, h("span", { className: "hd-dim" }, " \u00b7 " + late)) }
+        ? { k: pick.k, el: h(Fragment, null, pick.el || pick.t, h("span", { className: "hd-late" }, " \u00b7 " + late)) }
         : pick];
     }
     return h(Panel, {
@@ -5292,7 +5364,7 @@
         h("span", { className: "hd-legend-item" }, h(Badge, { kind: "mode-live" }, "LIVE"), "collected now"),
         h("span", { className: "hd-legend-item" }, h(Badge, { kind: "node" }, "NODE"), "from the node feed (l4-livefeed v2): order-level book, waiting trigger orders and fills; one banner at the top says when no node feed is configured (setting node_feed)"),
         h("span", { className: "hd-legend-item" }, h(Badge, { kind: "node" }, "HEATMAP"), "resting bid and ask notional per price bin over 15 min, sampled from the node's full book (node mode)"),
-        h("span", { className: "hd-legend-item" }, h(Badge, { kind: "node" }, "NODE FEED DELAY"), "the age of the node feed's latest watermark (the feed's marker that everything through block N at time T has been sent), averaged over 5 s; shown as delayed above 10 s and stale above 30 s, counting up on screen as the snapshot ages"))),
+        h("span", { className: "hd-legend-item" }, h(Badge, { kind: "node" }, "NODE FEED DELAY"), "the age of the node feed's latest watermark (the feed's marker that everything through block N at time T has been sent), averaged over 5 s; labelled delayed above 10 s and stale above 30 s, counting up on screen as the snapshot ages; late data stays on screen with its label"))),
       h("div", { className: "hd-legend" }, h("span", { className: "hd-dim" }, "Descriptive public data, not trade advice.")));
   }
 
