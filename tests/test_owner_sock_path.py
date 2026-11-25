@@ -26,16 +26,6 @@ FAKE_UID = 424242                            # so the /tmp candidate is one no m
 
 
 @pytest.fixture
-def short_root():
-    """A short directory under the system temp folder; pytest's own tmp_path is too long for these candidates."""
-    d = Path(tempfile.mkdtemp(prefix="hd"))
-    try:
-        yield d
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
-
-
-@pytest.fixture
 def no_runtime_dir(monkeypatch):
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     monkeypatch.setattr(os, "getuid", lambda: FAKE_UID)

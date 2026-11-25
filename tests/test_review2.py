@@ -183,9 +183,8 @@ def test_pressure_is_not_declared_node_only():
 
 # --- DEFERRED 2: a long profile path still gets a working owner socket ---------------------------
 
-def test_long_data_dir_gets_a_short_private_socket(tmp_path, monkeypatch):
-    import tempfile
-    short = Path(tempfile.mkdtemp(prefix="hd"))      # stands in for the system temp folder; removed below
+def test_long_data_dir_gets_a_short_private_socket(tmp_path, short_root, monkeypatch):
+    short = short_root                                # stands in for the system temp folder (a short root)
     fallback = short / f"hl-desk-{os.getuid()}"
     monkeypatch.setattr(owner, "_fallback_dirs", lambda: [fallback])
     long_dir = tmp_path / ("x" * 120)
@@ -209,7 +208,6 @@ def test_long_data_dir_gets_a_short_private_socket(tmp_path, monkeypatch):
         assert not p.exists()                       # removed on close
     finally:
         fallback.rmdir()
-        short.rmdir()
 
 
 # --- DEFERRED 3: the README no longer describes a snapshot file ---------------------------------

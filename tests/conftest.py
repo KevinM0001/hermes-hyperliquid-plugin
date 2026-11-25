@@ -43,3 +43,24 @@ def network_off(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", _guard_connect)
     monkeypatch.setattr(socket, "create_connection", _guard_create_connection)
     yield
+
+@pytest.fixture
+def short_root():
+    """A short private directory for the owner-socket tests: under /tmp when it exists, so the candidates built on it
+    fit the socket-path limit whatever TMPDIR is (pytest's tmp_path and a TMPDIR under a long Hermes home are too
+    long; macOS's default TMPDIR is about 49 characters). Skips when no root short enough exists."""
+    import os
+    import shutil
+    import tempfile
+
+    from hl_desk import owner
+
+    base = "/tmp" if os.path.isdir("/tmp") else None
+    d = Path(tempfile.mkdtemp(prefix="hd", dir=base))
+    try:
+        if len(os.fsencode(d)) + len("/run/hl-desk/") + 25 > owner.MAX_SOCK_PATH:
+            pytest.skip(f"no temp root short enough for a socket path under {owner.MAX_SOCK_PATH} bytes: {d}")
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
