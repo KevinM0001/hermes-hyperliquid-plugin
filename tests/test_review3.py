@@ -148,7 +148,8 @@ def test_cvd_rule_and_clock_note_are_current():
     open_segment(ms, T0)
     ms.on_book(book_msg("BTC", T0, [(99.9, 1, 1)], [(100.1, 1, 1)]), 0, T0)
     note = build(desk, 1)["markets"]["BTC"]["clock"]["note"]
-    assert "doesn't change freshness" not in note and "withholds freshness" in note
+    # release 1.1.0 (the owner's rule): a clock ahead labels the values unverified and doesn't withhold them
+    assert "withholds freshness" not in note and "doesn't withhold them" in note
 
 
 # --- DEFERRED 4: the lifecycle test accepts the owner-socket fallback ---------------------------------
