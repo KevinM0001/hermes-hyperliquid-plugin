@@ -653,13 +653,18 @@ class DeskState:
         self.collector: dict = {"state": "stopped"}
         self.frozen_last: dict = {}
         self.clock = ClockBound(cfg.clock_bound_s)
-        # The configured alert sound file, checked once here (never its path): the tab reads the flag from every snapshot.
+        # The configured alert sound file, checked once here (never its path), and the plugin's bundled clip beside it
+        # (its size and sha256 verified, the bytes kept for the route): the tab reads both flags from every snapshot.
         try:
             checked = alert_sound.check(cfg.alert_sound_file)
         except Exception:           # never a start failure over a sound file: refused with the plain reason instead
             checked = {"configured": True, "valid": False, "reason": alert_sound.R_UNREADABLE, "media_type": None,
                        "size_bytes": None}
-        self.alert_sound = checked | {"checked_at": iso_ms(int(time.time() * 1000))}
+        try:
+            builtin = alert_sound.check_builtin()
+        except Exception:           # nor over the bundled clip
+            builtin = {"available": False, "reason": alert_sound.R_BUILTIN, "media_type": None, "size_bytes": None}
+        self.alert_sound = checked | {"checked_at": iso_ms(int(time.time() * 1000)), "builtin": builtin}
 
     def set_markets(self, checks: list[dict]) -> None:
         for c in checks:

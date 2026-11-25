@@ -375,10 +375,18 @@ class Runtime:
             fixed = None
         return ClockBound(fixed).get()
 
-    def alert_sound(self) -> dict:
-        """The configured alert_sound_file for the dashboard's alert-sound route: {ok, data, media_type} or {ok: False, error}.
-        Reads the setting through the config factory and the file on the caller's thread; the error never names the path."""
-        from .alert_sound import R_UNREADABLE, read
+    def alert_sound(self, builtin: bool = False) -> dict:
+        """The dashboard's alert-sound route: {ok, data, media_type} or {ok: False, error}. With builtin, the plugin's
+        bundled clip (read_builtin: the same checks as a custom file, then its pinned size and sha256; read once and
+        kept), whatever the setting says; otherwise the configured alert_sound_file, read through the config factory.
+        Either reads the file on the caller's thread; the error never names a path."""
+        from .alert_sound import R_BUILTIN, R_UNREADABLE, read, read_builtin
+        if builtin:
+            try:
+                data, media_type, err = read_builtin()
+            except Exception:
+                data, media_type, err = None, None, R_BUILTIN
+            return {"ok": True, "data": data, "media_type": media_type} if data is not None else {"ok": False, "error": err}
         try:
             path = self._cfg_factory().alert_sound_file
         except Exception:

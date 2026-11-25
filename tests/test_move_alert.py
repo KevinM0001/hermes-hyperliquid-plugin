@@ -529,7 +529,8 @@ def test_snapshot_and_hl_alerts_carry_the_alert_and_the_move_block():
     al = snap["alert_sound"]
     assert isinstance(al["checked_at"], str)
     assert al == {"configured": False, "valid": False, "reason": "no alert_sound_file set", "media_type": None,
-                  "size_bytes": None, "checked_at": al["checked_at"]}
+                  "size_bytes": None, "checked_at": al["checked_at"], "builtin": al["builtin"]}
+    assert al["builtin"]["available"] is True and al["builtin"]["media_type"] == "audio/wav"     # the bundled clip (tests/test_alert_sound.py)
     r = json.loads(tools.run_tool("hl_alerts", {"market": "BTC"}, SnapRT(snap)))
     assert r["ok"] and [e for e in r["events"] if e["type"] == "move"] == [deck["events"][0]]
     assert r["cards"]["BTC"]["move"] == mv
@@ -606,7 +607,7 @@ def test_docs_name_the_settings_the_route_and_the_words():
     for rel in ("README.md", "docs/SNAPSHOT.md", "docs/ENDPOINTS.md"):
         assert "alert-sound" in texts[rel], rel
     for rel in ("README.md", "plugin.yaml"):
-        assert "throwback two-note uh-oh chime" in texts[rel], rel
+        assert "throwback two-note uh-oh clip" in texts[rel] and "uh-oh chime" not in texts[rel], rel
     for rel in ("docs/SNAPSHOT.md", "skills/hyperliquid-commentary/SKILL.md"):
         assert "from_time" in texts[rel], rel
     for rel in ("README.md", "skills/hyperliquid-commentary/SKILL.md"):
@@ -625,7 +626,9 @@ def test_docs_name_the_settings_the_route_and_the_words():
         assert "click or key press" in texts[rel], rel
     for rel in ("README.md", "docs/ENDPOINTS.md"):
         assert "final path component" in texts[rel] and "parent directories are followed" in texts[rel], rel
-    assert "no audio file is bundled" in texts["README.md"] and "already has focus is never prefixed" in texts["README.md"]
+    assert "a bundled throwback two-note uh-oh clip" in texts["README.md"] and "no audio file is bundled" not in texts["README.md"]
+    assert "`builtin=1`" in texts["README.md"] and "synthesized in the browser is the fallback" in texts["README.md"]
+    assert "already has focus is never prefixed" in texts["README.md"]
     assert "oldest whole 15 s bucket inside the current coverage segment" in texts["README.md"]
 
 

@@ -3,7 +3,8 @@ that never meet (the snapshot's own built_at_ms decides what is news; the browse
 flash), and structural checks on the tab source, its bundle and its stylesheet (as tests/test_review_20261111_cards.py
 does for the fold toggle): the Sound control once inside the header, the storage key, the one authenticated GET of the
 alert-sound route, the reducer effect outside the pinned blocks, the audio lifecycle inside AppInner, and deck[n].move
-read by MoveRuleLine alone."""
+read by MoveRuleLine alone; and the pure playAlertSound block run under node with stand-in media elements: the bundled
+clip plays for the chime mode, the custom file first for the custom mode, and the synthesized chime is the last fallback."""
 
 from __future__ import annotations
 
@@ -214,9 +215,15 @@ def test_sound_control_once_in_the_header_and_its_wording():
         assert word in ctl, word
     assert "click the page to enable" in APP
     for state in ("custom sound: not loaded yet (loads on your first click)", "custom sound: loading",
-                  "custom sound: ready; if the browser refuses to play it, the chime plays instead",
-                  "custom sound failed to load; the chime plays instead", "; the chime plays instead"):
+                  "custom sound: ready; if the browser refuses to play it, the built-in clip plays instead",
+                  "custom sound failed to load; the built-in clip plays instead", "; the built-in clip plays instead",
+                  "built-in clip: not loaded yet (loads on your first click)", "built-in clip: loading",
+                  "built-in clip: ready; if the browser refuses to play it, a synthesized chime plays instead",
+                  "built-in clip failed to load; a synthesized chime plays instead", "built-in clip unavailable: "):
         assert state in ctl, state
+    assert "; the chime plays instead" not in ctl and "uh-oh chime" not in ctl
+    assert "Sound for new move alerts: off, the built-in throwback two-note uh-oh clip, or the file named in alert_sound_file. " in ctl
+    assert 'x[0] === "chime" ? builtinTitle' in ctl and 'disabled: x[0] === "custom" && !props.customOk' in ctl
     assert 'const HD_SOUND_KEY = "hyperliquid-desk.sound";' in APP
     assert 'const SOUND_MODES = ["off", "chime", "custom"];' in APP
     assert "hyperliquid-desk.tab" not in APP
@@ -224,7 +231,13 @@ def test_sound_control_once_in_the_header_and_its_wording():
 
 
 def test_the_one_authenticated_get_of_the_alert_sound_route_and_the_build_guard_hygiene():
-    assert APP.count('SDK.authedFetch(API + "/alert-sound")') == 1
+    # one call site, the helper fetchClip: the bundled clip with builtin=1, else the file named in alert_sound_file
+    assert APP.count('SDK.authedFetch(API + "/alert-sound" + (builtin ? "?builtin=1" : ""))') == 1
+    assert APP.count("SDK.authedFetch(") == 1 and APP.count('"/alert-sound"') == 1 and APP.count('"?builtin=1"') == 1
+    assert APP.count("function fetchClip(builtin) {") == 1
+    inner = _component("AppInner")
+    assert inner.count("fetchClip(builtin).then(") == 1 and inner.count("fetchClip(") == 2     # the definition and its one call (loadInto)
+    assert "fetchClip(" not in APP[:APP.index("function AppInner() {")]
     assert re.search(r"(?<![\w.])fetch\s*\(", APP) is None
     assert "cdn." not in APP
     assert "SDK.authedFetch (one binary GET of this" in APP[:APP.index("(function () {")]
@@ -290,7 +303,13 @@ def test_the_reducer_runs_outside_the_pinned_blocks_and_the_audio_lifecycle_live
                 "mode: soundRef.current", "if (r.sound) setSoundLocked(!playSound(r.sound));", "if (ids !== bannerIds.current)",
                 'window.matchMedia("(prefers-reduced-motion: reduce)")', 'document.addEventListener("click", unlock);',
                 'document.addEventListener("keydown", unlock);', "const [soundMode, setSoundMode] = useState(keptSound);",
-                "keepSound(mode);", "primeClip(); loadClip();",
+                "keepSound(mode);", "primeClip(); loadBuiltin();", 'if (mode === "custom") loadClip();',
+                'if (soundRef.current === "custom") loadClip();',
+                # the bundled clip: asked for on a gesture or a pick, only while the snapshot says it is served
+                "builtinOkRef.current = builtinOk;", "if (!builtinOkRef.current) return;", "if (!a.builtinUrl) loadBuiltin();",
+                'if (builtinOk && soundRef.current !== "off" && audio.current.ctx && !audio.current.builtinUrl) loadBuiltin();',
+                "loadInto(true);", "loadInto(false);", '["url", "builtinUrl"]', '["clip", "builtinClip"]',
+                "builtinClip: null, builtinUrl: null, builtinLoading: false",
                 # the title flash stops on focus or on coming back on screen, and never starts in a focused window
                 'window.addEventListener("focus", seen);', 'document.addEventListener("visibilitychange", visible);',
                 'window.removeEventListener("focus", seen);', 'document.removeEventListener("visibilitychange", visible);',
@@ -300,8 +319,9 @@ def test_the_reducer_runs_outside_the_pinned_blocks_and_the_audio_lifecycle_live
                 "customOkRef.current = customOk;", "if (!customOkRef.current) return;", 'if (mode === "off") setSoundLocked(false);',
                 'soundLocked: soundLocked && soundMode !== "off"', "((s && s.recent) || []).map("):
         assert lit in inner, lit
-    # the custom clip counts as played only with an audio context (a page that has had its gesture)
-    assert inner.index("if (!ctx) return false;") < inner.index('if (kind === "custom" && a.clip && a.url) {')
+    # the play order is the pure block's (playAlertSound), with the synthesized chime handed in as the last fallback
+    assert "return playAlertSound(a, kind, playChime);" in inner and inner.count("playChime(") == 0
+    assert "the custom clip, the\n    // bundled clip, the synthesized chime" in inner
     assert APP.count("document.title") == inner.count("document.title")
     # the storage helpers sit with the market's, before the tab id, so the tab-id slice stays free of storage
     between = APP[APP.index("function tabId() {"):APP.index("function AppInner() {")]
@@ -310,3 +330,78 @@ def test_the_reducer_runs_outside_the_pinned_blocks_and_the_audio_lifecycle_live
     chime = _component("playChime")
     for lit in ("660", "520", "0.16", "0.12", "0.008", '"sine"', "if (!ctx) return;"):
         assert lit in chime, lit
+    # the comment above playChime says it is the fallback (the _component slice starts at the function itself)
+    above = APP[APP.rindex("\n\n", 0, APP.index("  function playChime(ctx) {")):APP.index("  function playChime(ctx) {")]
+    assert "The synthesized fallback for the alert sound" in above and "see playAlertSound" in above
+    assert "no audio file is bundled" not in APP and "synthesized when it plays" not in APP
+
+
+def _run_play(cases: dict) -> dict:
+    """The pure playAlertSound block under node, with stand-in media elements: each clip is 'none' (no element, no url),
+    'nourl' (an element whose clip hasn't loaded), 'ok' (plays), 'reject' (the browser refuses: play() rejects) or
+    'throw' (play() throws). The log records every play and every chime, in order, once the promises have settled."""
+    fn = re.search(r"// <pure:playAlertSound>.*?\n(.*?)  // </pure:playAlertSound>", APP, re.S).group(1)
+    assert "function playAlertSound(a, kind, chime)" in fn and "function playClip(el, fallback)" in fn
+    script = (fn + "\nconst cases = " + json.dumps(cases) + ";\n"
+              "function el(name, log, how) {\n"
+              "  if (how === 'none') return null;\n"
+              "  return { currentTime: 7, play: function () {\n"
+              "    log.push('play ' + name);\n"
+              "    if (how === 'throw') throw new Error('x');\n"
+              "    return how === 'reject' ? Promise.reject(new Error('refused')) : Promise.resolve();\n"
+              "  } };\n"
+              "}\n"
+              "function url(name, how) { return how === 'ok' || how === 'reject' || how === 'throw' ? 'blob:' + name : null; }\n"
+              "async function run(c) {\n"
+              "  const log = [];\n"
+              "  const a = { ctx: c.ctx ? { id: 'ctx' } : null, clip: el('custom', log, c.custom), url: url('custom', c.custom),\n"
+              "    builtinClip: el('builtin', log, c.builtin), builtinUrl: url('builtin', c.builtin), loading: false, builtinLoading: false };\n"
+              "  const r = playAlertSound(a, c.kind, function (ctx) { log.push('chime ' + (ctx && ctx.id)); });\n"
+              "  await new Promise(function (res) { setTimeout(res, 0); });\n"
+              "  return { r: r, log: log, times: [a.clip ? a.clip.currentTime : null, a.builtinClip ? a.builtinClip.currentTime : null] };\n"
+              "}\n"
+              "(async function () { const out = {}; for (const name in cases) out[name] = await run(cases[name]); process.stdout.write(JSON.stringify(out)); })();\n")
+    r = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, timeout=30, check=True)
+    return json.loads(r.stdout)
+
+
+@needs_node
+def test_play_alert_sound_prefers_the_loaded_clip_and_falls_back_to_the_chime():
+    def c(kind, builtin, custom, ctx=True):
+        return {"kind": kind, "builtin": builtin, "custom": custom, "ctx": ctx}
+    out = _run_play({
+        # mode chime: the bundled clip when loaded; the synthesized chime when it isn't, or when the browser refuses it
+        "chime_loaded": c("chime", "ok", "ok"),
+        "chime_refused": c("chime", "reject", "ok"),
+        "chime_throws": c("chime", "throw", "ok"),
+        "chime_not_loaded": c("chime", "nourl", "ok"),
+        "chime_no_element": c("chime", "none", "none"),
+        # mode custom: the custom file first, then the bundled clip, then the chime
+        "custom_loaded": c("custom", "ok", "ok"),
+        "custom_refused": c("custom", "ok", "reject"),
+        "custom_throws": c("custom", "ok", "throw"),
+        "custom_and_builtin_refused": c("custom", "reject", "reject"),
+        "custom_not_loaded": c("custom", "ok", "nourl"),
+        "custom_nothing_loaded": c("custom", "nourl", "nourl"),
+        "custom_no_elements": c("custom", "none", "none"),
+        # no audio context: no gesture yet, nothing plays, false (the locked note stays)
+        "no_ctx": c("chime", "ok", "ok", ctx=False),
+        "no_ctx_custom": c("custom", "ok", "ok", ctx=False),
+    })
+    assert out["chime_loaded"]["log"] == ["play builtin"] and out["chime_loaded"]["r"] is True
+    assert out["chime_refused"]["log"] == ["play builtin", "chime ctx"]
+    assert out["chime_throws"]["log"] == ["play builtin", "chime ctx"]
+    assert out["chime_not_loaded"]["log"] == ["chime ctx"]
+    assert out["chime_no_element"]["log"] == ["chime ctx"]
+    assert out["custom_loaded"]["log"] == ["play custom"]
+    assert out["custom_refused"]["log"] == ["play custom", "play builtin"]
+    assert out["custom_throws"]["log"] == ["play custom", "play builtin"]
+    assert out["custom_and_builtin_refused"]["log"] == ["play custom", "play builtin", "chime ctx"]
+    assert out["custom_not_loaded"]["log"] == ["play builtin"]
+    assert out["custom_nothing_loaded"]["log"] == ["chime ctx"]
+    assert out["custom_no_elements"]["log"] == ["chime ctx"]
+    assert out["no_ctx"] == {"r": False, "log": [], "times": [7, 7]} and out["no_ctx_custom"]["log"] == []
+    # every play starts the clip over; a clip that didn't play keeps its position
+    assert out["chime_loaded"]["times"] == [7, 0] and out["custom_loaded"]["times"] == [0, 7] and out["custom_refused"]["times"] == [0, 0]
+    for name, res in out.items():
+        assert res["r"] is (name not in ("no_ctx", "no_ctx_custom")), name

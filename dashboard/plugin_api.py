@@ -257,16 +257,20 @@ async def get_candles(market: str, interval: str, limit: int = 500):
 
 
 @router.get("/alert-sound")
-async def get_alert_sound():
-    """The sound file named in the alert_sound_file setting, for the tab's move alerts: served only when it is a regular
-    file (not a symbolic link) with a supported extension and at most 2 MB, opened once and checked on the open
-    descriptor on a worker thread (a FIFO never blocks it); otherwise 404 with the reason and never the path. The
-    client names nothing: the path is the setting's."""
+async def get_alert_sound(builtin: str | None = None):
+    """The tab's alert sound. With builtin=1, the plugin's bundled clip (hl_desk/assets/alert.wav), whatever the
+    alert_sound_file setting says, served only while its size and sha256 are the pinned ones; otherwise the sound file
+    named in that setting, served only when it is a regular file (not a symbolic link) with a supported extension and
+    at most 2 MB. Either is opened once and checked on the open descriptor on a worker thread (a FIFO never blocks it);
+    otherwise 404 with the reason and never a path. The client names no path: the query picks the bundled clip or the
+    setting's file."""
     rt_mod = await _engine_async("runtime")
     if rt_mod is None:
         return JSONResponse(status_code=404, content=_not_loaded(), headers={"Cache-Control": "no-store"})
     try:
-        res = await asyncio.to_thread(rt_mod.get_runtime().alert_sound)
+        # builtin=1 rides into the runtime call as its argument, so the call stays a reference run on the worker thread
+        args = (True,) if builtin == "1" else ()
+        res = await asyncio.to_thread(rt_mod.get_runtime().alert_sound, *args)
     except Exception:
         res = {"ok": False, "error": "the alert sound can't be served"}
     if not res.get("ok"):

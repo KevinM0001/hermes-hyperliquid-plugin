@@ -17,8 +17,9 @@
  *   tab never starts the collector by itself;
  * - only the documented plugin SDK: SDK.React, SDK.hooks, SDK.fetchJSON, SDK.buildWsUrl (the Ask Hermes
  *   card's JSON-RPC socket, /api/ws: session.create and prompt.submit), SDK.authedFetch (one binary GET of this
- *   plugin's own alert-sound route, the file named in the alert_sound_file setting), SDK.api.getModelOptions and
- *   SDK.api.getModelInfo (its model pick), and window.__HERMES_PLUGINS__.register / registerSlot (the Chat
+ *   plugin's own alert-sound route: its bundled alert clip with builtin=1, or the file named in the alert_sound_file
+ *   setting), SDK.api.getModelOptions and SDK.api.getModelInfo (its model pick), and
+ *   window.__HERMES_PLUGINS__.register / registerSlot (the Chat
  *   page's chat:top strip); the profile name the host writes on this bundle's script element is read once at
  *   load, to keep that pick per profile. Nothing is loaded from the network except this plugin's own API routes
  *   and the dashboard's own socket.
@@ -639,10 +640,11 @@
         })));
   }
 
-  // The built-in alert sound, synthesized when it plays (no audio file is bundled): a throwback two-note uh-oh chime,
-  // 660 Hz then 520 Hz, 120 ms each, 40 ms apart, two sine oscillators through one gain with an 8 ms attack and a
-  // 60 ms release at a peak of 0.12 (about 280 ms in all). A no-op without an audio context; the caller resumes a
-  // suspended context first (AppInner's playSound).
+  // The synthesized fallback for the alert sound, the one that plays when no clip can (the bundled clip not loaded yet,
+  // refused by the route or by the browser; a custom clip likewise, see playAlertSound): a two-note chime, 660 Hz then
+  // 520 Hz, 120 ms each, 40 ms apart, two sine oscillators through one gain with an 8 ms attack and a 60 ms release at
+  // a peak of 0.12 (about 280 ms in all). A no-op without an audio context; the caller resumes a suspended context
+  // first (AppInner's playSound).
   function playChime(ctx) {
     if (!ctx) return;
     try {
@@ -665,27 +667,60 @@
     } catch (e) { /* the audio context refused; nothing plays */ }
   }
 
-  // The header's Sound control: off (the default), the built-in chime, or the file named in alert_sound_file. The
+  // One alert sound, in this fallback order: mode custom plays the custom clip when it is loaded, else the bundled
+  // clip, else the synthesized chime; mode chime plays the bundled clip, else the chime. A clip the browser refuses
+  // (its play() promise rejects, or play() throws) falls through to the next. False when the page has had no gesture
+  // yet (no audio context): a media play() outside a gesture is refused as well, its chime fallback silent, so the
+  // locked note would wrongly go away; the clips count only with a context for the same reason. Reads the audio record
+  // (ctx, clip, url, builtinClip, builtinUrl) and plays; nothing else is read or written.
+  // <pure:playAlertSound>
+  function playClip(el, fallback) {
+    try {
+      el.currentTime = 0;
+      const p = el.play();
+      if (p && p.catch) p.catch(fallback);
+      return true;
+    } catch (e) { return false; }
+  }
+  function playAlertSound(a, kind, chime) {
+    const ctx = a.ctx;
+    if (!ctx) return false;
+    function builtin() {
+      if (a.builtinClip && a.builtinUrl && playClip(a.builtinClip, function () { chime(ctx); })) return;
+      chime(ctx);
+    }
+    if (kind === "custom" && a.clip && a.url && playClip(a.clip, builtin)) return true;
+    builtin();
+    return true;
+  }
+  // </pure:playAlertSound>
+
+  // The header's Sound control: off (the default), the built-in clip, or the file named in alert_sound_file. The
   // choice is this browser's (keptSound); the hint says when the page has yet to be clicked, since browsers let a
-  // page play sound only after a user gesture; the CUSTOM button's title says the clip's state and when the chime
+  // page play sound only after a user gesture; the CHIME and CUSTOM buttons' titles say their clip's state and what
   // plays instead.
   function SoundControl(props) {
-    const SOUND_TITLE = "Sound for new move alerts: off, the built-in throwback two-note uh-oh chime, or the file named in alert_sound_file. " +
+    const SOUND_TITLE = "Sound for new move alerts: off, the built-in throwback two-note uh-oh clip, or the file named in alert_sound_file. " +
       "Browsers let a page play sound only after you click on it or press a key, so picking a sound here also plays a short preview. " +
       "The (!) title prefix of a new alert stops as soon as this window is focused. " +
       "A tab in the background does not poll, so it sounds and flashes only while it is on screen (a visible but unfocused window counts); " +
       "alerts raised meanwhile appear in the banner when it comes back, without a sound. Only an alert the snapshot itself says is under a minute old sounds, once.";
     const mode = props.mode;
     const locked = mode !== "off" && !props.unlocked;
-    const customTitle = !props.customOk ? "no custom sound: " + (props.customReason || "no reason given") + "; the chime plays instead"
+    const builtinTitle = !props.builtinOk ? "built-in clip unavailable: " + (props.builtinReason || "no reason given") + "; a synthesized chime plays instead"
+      : (props.builtinState === "loading" ? "built-in clip: loading"
+        : (props.builtinState === "ready" ? "built-in clip: ready; if the browser refuses to play it, a synthesized chime plays instead"
+          : (props.builtinState === "failed" ? "built-in clip failed to load; a synthesized chime plays instead"
+            : "built-in clip: not loaded yet (loads on your first click)")));
+    const customTitle = !props.customOk ? "no custom sound: " + (props.customReason || "no reason given") + "; the built-in clip plays instead"
       : (props.clipState === "loading" ? "custom sound: loading"
-        : (props.clipState === "ready" ? "custom sound: ready; if the browser refuses to play it, the chime plays instead"
-          : (props.clipState === "failed" ? "custom sound failed to load; the chime plays instead"
+        : (props.clipState === "ready" ? "custom sound: ready; if the browser refuses to play it, the built-in clip plays instead"
+          : (props.clipState === "failed" ? "custom sound failed to load; the built-in clip plays instead"
             : "custom sound: not loaded yet (loads on your first click)")));
     return h("div", { className: "hd-toggle hd-sound", role: "group", "aria-label": "Alert sound", title: SOUND_TITLE },
       [["off", "SOUND OFF"], ["chime", "CHIME"], ["custom", "CUSTOM"]].map(function (x) {
         const on = mode === x[0];
-        const title = on && locked ? "click the page to enable" : (x[0] === "custom" ? customTitle : undefined);
+        const title = on && locked ? "click the page to enable" : (x[0] === "custom" ? customTitle : (x[0] === "chime" ? builtinTitle : undefined));
         return h("button", { key: x[0], type: "button", className: cx("hd-btn hd-btn-xs", on && "hd-btn-on"), "aria-pressed": on ? "true" : "false",
           disabled: x[0] === "custom" && !props.customOk, title: title, onClick: function () { props.onPick(x[0]); } }, x[1]);
       }),
@@ -725,7 +760,8 @@
           h(CollectorBox, { collector: collector, busy: props.busy, action: props.action, onControl: props.onControl,
             mode: r ? r.mode : null, modeTitle: prov.source, aged: props.aged, agedWhy: props.agedWhy }),
           props.onSound ? h(SoundControl, { mode: props.soundMode, customOk: props.customOk, customReason: props.customReason,
-            clipState: props.clipState, unlocked: props.soundUnlocked, onPick: props.onSound }) : null,
+            clipState: props.clipState, builtinOk: props.builtinOk, builtinReason: props.builtinReason, builtinState: props.builtinState,
+            unlocked: props.soundUnlocked, onPick: props.onSound }) : null,
           r && shown ? h(AskButton, { question: askQuestion("market", shown, r.snapshot_id) }) : null)),
       m ? null : h("div", { className: "hd-pad hd-dim" }, "waiting for the first snapshot"));
   }
@@ -5645,7 +5681,7 @@
   }
 
   // The alert sound choice, kept in this browser's local storage: off (the default), the built-in throwback two-note
-  // uh-oh chime, or the file named in alert_sound_file. Guarded like the fold states.
+  // uh-oh clip, or the file named in alert_sound_file. Guarded like the fold states.
   const HD_SOUND_KEY = "hyperliquid-desk.sound";
   const SOUND_MODES = ["off", "chime", "custom"];
   function keptSound() {
@@ -5722,14 +5758,16 @@
     const [soundMode, setSoundMode] = useState(keptSound);
     const [moves, setMoves] = useState([]);
     const [clipState, setClipState] = useState("none");
+    const [builtinState, setBuiltinState] = useState("none");
     const [unlocked, setUnlocked] = useState(false);
     const [soundLocked, setSoundLocked] = useState(false);
     const soundRef = useRef(keptSound());   // kept equal to soundMode
     const playback = useRef(null);   // moveAlertPlayback's state
-    const audio = useRef({ ctx: null, clip: null, url: null, loading: false });
+    const audio = useRef({ ctx: null, clip: null, url: null, loading: false, builtinClip: null, builtinUrl: null, builtinLoading: false });
     const flashUntil = useRef(0);
     const bannerIds = useRef("");
     const customOkRef = useRef(false);   // whether the snapshot says the alert_sound_file would be served; no request for the clip otherwise
+    const builtinOkRef = useRef(false);  // the same for the bundled clip (alert_sound.builtin.available)
 
     const poll = useCallback(function (force) {
       if (!alive.current || document.hidden) return;
@@ -5836,11 +5874,13 @@
       };
     }, [poll]);
 
-    // ---- Move alert playback: the browser side of moveAlertPlayback's decision. The audio context and the custom clip
-    // are created only inside a user gesture (ensureAudio, primeClip); the clip's bytes come once from the plugin's own
-    // alert-sound route through the SDK's authenticated fetch, in loadClip; a play falls back to the chime, in playSound.
-    // The guards live in the audio ref (ctx, clip, loading, url), so a click on the Sound control that runs pickSound
-    // and then bubbles to the document's unlock does everything once. These read refs and call stable setters only.
+    // ---- Move alert playback: the browser side of moveAlertPlayback's decision. The audio context and the clip elements
+    // are created only inside a user gesture (ensureAudio, primeClip); each clip's bytes come once from the plugin's own
+    // alert-sound route, by fetchClip through the SDK's authenticated GET: the bundled clip with builtin=1 in loadBuiltin,
+    // the file named in alert_sound_file in loadClip. A play runs playAlertSound's fallback order (the custom clip, the
+    // bundled clip, the synthesized chime) in playSound. The guards live in the audio ref (ctx, clip, url, loading and
+    // builtinClip, builtinUrl, builtinLoading), so a click on the Sound control that runs pickSound and then bubbles to
+    // the document's unlock does everything once. These read refs and call stable setters only.
     function ensureAudio() {
       const a = audio.current;
       if (!a.ctx) {
@@ -5852,67 +5892,77 @@
         setSoundLocked(false);
       }
     }
-    // WebKit unlocks media elements one by one on a user gesture: this muted play records the click for the element; its src comes later.
+    // WebKit unlocks media elements one by one on a user gesture: this muted play records the click for each element
+    // (the bundled clip's and the custom file's); their src comes later.
+    function primeElement() {
+      try {
+        const el = new Audio();
+        el.preload = "auto";
+        el.muted = true;
+        const p = el.play();
+        if (p && p.catch) p.catch(noop);
+        el.pause();
+        el.muted = false;
+        return el;
+      } catch (e) { return null; }
+    }
     function primeClip() {
       const a = audio.current;
-      if (a.clip) return;
-      try {
-        const clip = new Audio();
-        clip.preload = "auto";
-        clip.muted = true;
-        const p = clip.play();
-        if (p && p.catch) p.catch(noop);
-        clip.pause();
-        clip.muted = false;
-        a.clip = clip;
-      } catch (e) { a.clip = null; }
+      if (!a.builtinClip) a.builtinClip = primeElement();
+      if (!a.clip) a.clip = primeElement();
     }
-    function loadClip() {
-      const a = audio.current;
-      if (a.loading || a.url) return;
-      if (!customOkRef.current) return;   // the snapshot says the file isn't served: no request (and no 404 in the console); the chime plays instead
-      if (!SDK || typeof SDK.authedFetch !== "function") { setClipState("failed"); return; }
-      a.loading = true;
-      setClipState("loading");
-      SDK.authedFetch(API + "/alert-sound").then(function (res) {
+    // The one request of the alert-sound route: the bundled clip with builtin=1, else the file named in alert_sound_file.
+    // Resolves to the clip's Blob; rejects on any refusal.
+    function fetchClip(builtin) {
+      if (!SDK || typeof SDK.authedFetch !== "function") return Promise.reject(new Error("no authenticated fetch"));
+      return SDK.authedFetch(API + "/alert-sound" + (builtin ? "?builtin=1" : "")).then(function (res) {
         if (res && typeof res.blob === "function") {
           if (!res.ok) throw new Error(String(res.status));
           return res.blob();
         }
         if (res instanceof Blob) return res;
         throw new Error("not a binary response");
-      }).then(function (blob) {
-        a.loading = false;
-        if (!alive.current) return;
-        if (a.url) { try { URL.revokeObjectURL(a.url); } catch (e) { /* already gone */ } }
-        a.url = URL.createObjectURL(blob);
-        if (!a.clip) { try { a.clip = new Audio(); } catch (e) { a.clip = null; } }
-        if (a.clip) { a.clip.src = a.url; try { a.clip.load(); } catch (e) { /* no load */ } }
-        setClipState("ready");
-      }).catch(function () {
-        a.loading = false;
-        if (alive.current) setClipState("failed");
       });
     }
-    // True when a sound was started or scheduled; false when the page has had no gesture yet (no audio context). The
-    // custom clip counts only with a context too: without one the page has had no gesture, and a media play() outside
-    // a gesture is refused as well, its chime fallback silent, so the locked note would wrongly go away.
+    // Loads one clip into the audio record: the bundled clip (builtinClip, builtinUrl, builtinLoading; builtinState) or
+    // the custom file (clip, url, loading; clipState). One request at a time per clip and none while it is loaded; a
+    // failure leaves the slot empty, so the next gesture or alert asks again.
+    function loadInto(builtin) {
+      const a = audio.current;
+      const el = builtin ? "builtinClip" : "clip", url = builtin ? "builtinUrl" : "url", busy = builtin ? "builtinLoading" : "loading";
+      const setState = builtin ? setBuiltinState : setClipState;
+      if (a[busy] || a[url]) return;
+      a[busy] = true;
+      setState("loading");
+      fetchClip(builtin).then(function (blob) {
+        a[busy] = false;
+        if (!alive.current) return;
+        if (a[url]) { try { URL.revokeObjectURL(a[url]); } catch (e) { /* already gone */ } }
+        a[url] = URL.createObjectURL(blob);
+        if (!a[el]) { try { a[el] = new Audio(); } catch (e) { a[el] = null; } }
+        if (a[el]) { a[el].src = a[url]; try { a[el].load(); } catch (e) { /* no load */ } }
+        setState("ready");
+      }).catch(function () {
+        a[busy] = false;
+        if (alive.current) setState("failed");
+      });
+    }
+    function loadBuiltin() {
+      if (!builtinOkRef.current) return;   // the snapshot says the bundled clip isn't served (missing or altered): no request; the synthesized chime plays instead
+      loadInto(true);
+    }
+    function loadClip() {
+      if (!customOkRef.current) return;   // the snapshot says the file isn't served: no request (and no 404 in the console); the built-in clip plays instead
+      loadInto(false);
+    }
+    // True when a sound was started or scheduled; false when the page has had no gesture yet (no audio context), as
+    // playAlertSound decides. A clip not loaded yet is asked for here as well, for the next alert.
     function playSound(kind) {
       const a = audio.current;
-      const ctx = a.ctx;
-      try { if (ctx && ctx.state !== "running") { const p = ctx.resume(); if (p && p.catch) p.catch(noop); } } catch (e) { /* no resume */ }
+      try { if (a.ctx && a.ctx.state !== "running") { const p = a.ctx.resume(); if (p && p.catch) p.catch(noop); } } catch (e) { /* no resume */ }
       if (kind === "custom" && !a.url) loadClip();
-      if (!ctx) return false;
-      if (kind === "custom" && a.clip && a.url) {
-        try {
-          a.clip.currentTime = 0;
-          const p = a.clip.play();
-          if (p && p.catch) p.catch(function () { playChime(ctx); });
-          return true;
-        } catch (e) { /* fall through to the chime */ }
-      }
-      playChime(ctx);
-      return true;
+      if (!a.builtinUrl) loadBuiltin();
+      return playAlertSound(a, kind, playChime);
     }
     function pickSound(mode) {
       setSoundMode(mode);
@@ -5921,7 +5971,8 @@
       if (mode === "off") setSoundLocked(false);   // nothing waits for a click any more
       if (mode !== "off") {
         ensureAudio();
-        if (mode === "custom") { primeClip(); loadClip(); }
+        primeClip(); loadBuiltin();
+        if (mode === "custom") loadClip();
         playSound(mode);   // the preview, inside the click
       }
     }
@@ -5944,7 +5995,11 @@
       });
       const customOk = !!(resp.alert_sound && resp.alert_sound.valid);
       customOkRef.current = customOk;
-      if (customOk && soundRef.current === "custom" && audio.current.ctx && !audio.current.url) loadClip();   // the page had its click before a snapshot said the file is served
+      const builtinOk = !!(resp.alert_sound && resp.alert_sound.builtin && resp.alert_sound.builtin.available);
+      builtinOkRef.current = builtinOk;
+      // the page had its click before a snapshot said a clip is served: ask now
+      if (customOk && soundRef.current === "custom" && audio.current.ctx && !audio.current.url) loadClip();
+      if (builtinOk && soundRef.current !== "off" && audio.current.ctx && !audio.current.builtinUrl) loadBuiltin();
       const reduced = (function () {
         try { return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (e) { return false; }
       })();
@@ -5984,14 +6039,16 @@
     }, []);
 
     // Sound needs a user gesture first: the first click or key press anywhere on the page creates the audio context
-    // (and, for the custom sound, the clip) when a sound is chosen, so a page reloaded with a stored choice unlocks on
-    // its first click. On unmount (every Desk <-> Chat page switch remounts this component) the context is closed,
-    // the clip unloaded and its object URL revoked: browsers cap the live audio contexts per tab.
+    // and the clip elements (and asks for the bundled clip, and the custom file when chosen) when a sound is chosen,
+    // so a page reloaded with a stored choice unlocks on its first click. On unmount (every Desk <-> Chat page switch
+    // remounts this component) the context is closed, the clips unloaded and their object URLs revoked: browsers cap
+    // the live audio contexts per tab.
     useEffect(function () {
       function unlock() {
         if (soundRef.current !== "off") {
           ensureAudio();
-          if (soundRef.current === "custom") { primeClip(); loadClip(); }
+          primeClip(); loadBuiltin();
+          if (soundRef.current === "custom") loadClip();
         }
         document.removeEventListener("click", unlock);
         document.removeEventListener("keydown", unlock);
@@ -6001,15 +6058,14 @@
       return function () {
         document.removeEventListener("click", unlock);
         document.removeEventListener("keydown", unlock);
-        try {
-          if (audio.current.clip) { audio.current.clip.pause(); audio.current.clip.removeAttribute("src"); audio.current.clip.load(); }
-        } catch (e) { /* no element */ }
+        ["clip", "builtinClip"].forEach(function (k) {
+          try { const el = audio.current[k]; if (el) { el.pause(); el.removeAttribute("src"); el.load(); } } catch (e) { /* no element */ }
+        });
         try { if (audio.current.ctx) audio.current.ctx.close().catch(noop); } catch (e) { /* already closed */ }
-        try { if (audio.current.url) URL.revokeObjectURL(audio.current.url); } catch (e) { /* already gone */ }
-        audio.current.ctx = null;
-        audio.current.clip = null;
-        audio.current.url = null;
-        audio.current.loading = false;
+        ["url", "builtinUrl"].forEach(function (k) {
+          try { if (audio.current[k]) URL.revokeObjectURL(audio.current[k]); } catch (e) { /* already gone */ }
+        });
+        audio.current = { ctx: null, clip: null, url: null, loading: false, builtinClip: null, builtinUrl: null, builtinLoading: false };
       };
     }, []);
 
@@ -6119,7 +6175,9 @@
         resp: resp, noSnap: noSnap, gap: gap, selected: market, onMarket: chooseMarket, view: view, onView: chooseView,
         busy: busy, action: action, onControl: control, aged: aged, agedWhy: agedWhy, pollNote: pollNote,
         soundMode: soundMode, onSound: pickSound, customOk: !!(resp && resp.alert_sound && resp.alert_sound.valid),
-        customReason: (resp && resp.alert_sound && resp.alert_sound.reason) || "no snapshot yet", clipState: clipState, soundUnlocked: unlocked
+        customReason: (resp && resp.alert_sound && resp.alert_sound.reason) || "no snapshot yet", clipState: clipState, soundUnlocked: unlocked,
+        builtinOk: !!(resp && resp.alert_sound && resp.alert_sound.builtin && resp.alert_sound.builtin.available),
+        builtinReason: (resp && resp.alert_sound && resp.alert_sound.builtin && resp.alert_sound.builtin.reason) || "no snapshot yet", builtinState: builtinState
       }),
       // ---- Desk: the public reading of the market
       m && view === "desk" ? h(Fragment, null,
