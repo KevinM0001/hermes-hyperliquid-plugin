@@ -38,7 +38,7 @@ ASSUMED_DARWIN_BASIS = ("assumed 250 ms: macOS doesn't report its clock error bo
 ASSUMED_WSL_BOUND_S = 0.5
 ASSUMED_WSL_BASIS = ("assumed 500 ms: WSL keeps its clock from the Windows host (WSL2 through the hypervisor) and reports "
                      "it as unsynchronized, so the kernel gives no error bound; it can lag minutes after the host resumes "
-                     "from sleep (sudo hwclock -s re-syncs it); set clock_error_bound_ms to override")
+                     "from sleep (running hwclock -s as root re-syncs it); set clock_error_bound_ms to override")
 ASSUMED_UNSYNC_BOUND_S = 1.0
 ASSUMED_UNSYNC_BASIS = ("assumed 1000 ms: the system clock isn't synchronized (adjtimex), so the kernel reports no error "
                         "bound; run a time daemon or set clock_error_bound_ms to override")

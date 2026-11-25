@@ -822,7 +822,7 @@ def test_a_dropped_connection_is_named_on_every_family():
     note = panels.market_view(c, SP, OPTS, t2 + 1_000, (t2 + 1_000) * MS)["ladder"]["as_of_note"]
     assert " s behind; the feed has been silent for 36.0 s" in note and "disconnected" not in note, note
     assert "connection" not in c.family_status("ZZZ", "book", t2 + 1_000, (t2 + 1_000) * MS)
-    # the served copy (lane point i): a LIVE status carrying the connection, re-judged past the stale limit
+    # the served copy (review point i): a LIVE status carrying the connection, re-judged past the stale limit
     served = aged_status(dict(live_st, connection="disconnected"), 35_000)
     assert served["state"] == "STALE" and served["connection"] == "disconnected"
     assert served["reason"].startswith("disconnected: the feed connection is disconnected; the node feed's delay is")
@@ -1198,7 +1198,7 @@ def test_the_paused_feed_says_resuming_while_a_node_panel_is_on_screen(surfaces)
     assert v["connection"]["last_line_age_ms"] == 0 and v["connection"]["state"] == "never connected"
 
 
-# --- B.5: every delay block carries its limits (lane point v) ---------------------------------------------------------------------
+# --- B.5: every delay block carries its limits (review point v) ---------------------------------------------------------------------
 
 def test_every_delay_block_but_the_replay_stub_carries_its_limits():
     c, ms, start = _fresh()
