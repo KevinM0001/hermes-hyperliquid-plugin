@@ -34,7 +34,7 @@ from hl_desk.node.serving import aged_status
 from hl_desk.node.transport import IDLE_REASON, RESUMING_REASON
 from hl_desk.serving_public import age_market
 
-from helpers import A, B, NS, T0, SnapRT, book_msg, make_desk, open_segment, trade
+from helpers import A, B, NS, T0, SnapRT, book_msg, build, make_desk, open_segment, trade
 from node_helpers import FIX, OPTS, XYZ, by_market, check_late, client, hello_from, jsonable, read_recording, surfaces  # noqa: F401
 from test_ladders import grouped
 
@@ -613,6 +613,37 @@ def test_a_withhold_at_serving_marks_the_block_withheld_and_not_advancing():
     assert all(u["status"] == fr[k]["status"] for k in ("book_fast", "ctx") for u in out["unavailable"] if u["field"] == fr[k]["field"])
 
 
+def test_an_all_null_context_is_withheld_at_serving_as_a_context_with_numbers_is():
+    """A context of nulls (the build after on_ctx({"ctx": {}}), a re-check of Dec 2): the build's ctx block says values
+    'shown' (a changed context arrived within the max age) beside null values with their own reasons. Served within the max
+    age, the block's reason and its unavailable entry restate the receipt age and the nulls keep their reasons; past it the
+    block reads values 'withheld', feed_advancing false, the nulls carry the lapse reason and the entry is replaced, exactly
+    as a context with numbers is withheld. The tab applies the same rule on screen (test_tab_screen_lag, the 31 s case)."""
+    desk = make_desk(markets=("BTC",))
+    ms = desk.markets["BTC"]
+    ms.on_connect(1)
+    ms.on_ctx({"coin": "BTC", "ctx": {}}, 0, T0)
+    m = build(desk, int(0.4 * NS))["markets"]["BTC"]
+    f0 = m["freshness"]["ctx"]
+    assert (f0["status"], f0["values"], f0["feed_advancing"], f0["progress_age_s"], f0["max_age_s"]) == ("unverified", "shown", True, 0.4, 20.0)
+    assert m["context"]["mark"] == {"value": None, "unit": "USD", "reason": "unavailable"} and m["context"]["mid"]["reason"] == "midPx absent"
+    assert [u for u in m["unavailable"] if u["field"] == "activeAssetCtx"] == [{"field": "activeAssetCtx", "status": "unverified", "reason": f0["reason"]}]
+    same = age_market(m, 5.0, SERVED)
+    f = same["freshness"]["ctx"]
+    assert (f["status"], f["values"], f["feed_advancing"], f["progress_age_s"]) == ("unverified", "shown", True, 5.4)
+    assert f["reason"] == "activeAssetCtx carries no source timestamp, so its source age is unknown (a changed value was received 5.4 s ago)"
+    assert [u for u in same["unavailable"] if u["field"] == "activeAssetCtx"] == [{"field": "activeAssetCtx", "status": "unverified", "reason": f["reason"]}]
+    assert same["context"]["mark"] == {"value": None, "unit": "USD", "reason": "unavailable"} and same["context"]["mid"]["reason"] == "midPx absent"
+    out = age_market(m, 31.0, SERVED)
+    f = out["freshness"]["ctx"]
+    assert (f["status"], f["values"], f["feed_advancing"], f["progress_age_s"]) == ("unverified", "withheld", False, 31.4)
+    assert f["reason"] == "no changed context for longer than the max age (no source time; cadence undocumented) (no progress for 31.4 s, max age 20 s), " + SERVED
+    assert [u for u in out["unavailable"] if u["field"] == "activeAssetCtx"] == [{"field": "activeAssetCtx", "status": "unverified", "reason": f["reason"]}]
+    assert out["context"]["mark"] == {"value": None, "unit": "USD", "reason": "activeAssetCtx unverified: " + f["reason"]}
+    assert all(v["value"] is None and v["reason"] == out["context"]["mark"]["reason"] for k, v in out["context"].items() if k != "units_note")
+    assert not any(l["field"] == "activeAssetCtx" for l in out["labelled"]) and out["chart"]["price_lines"] == []
+
+
 class _Bound:
     def __init__(self, s):
         self.s = s
@@ -880,6 +911,47 @@ def test_the_schema_and_docs_say_so():
         for bad in forbidden:
             assert bad not in text, (rel, bad)
         assert "or this machine " + "was asleep" not in text, rel                 # no sleep clause: the clocks can't see one
+    # the Codex re-check of 1.1.0 (Dec 2): no doc or schema sentence withholds a delayed or non-fresh value any more; each
+    # says the implemented rule: shown under a delayed or clock-unverified label, withheld only while the values are withheld
+    # (stale, a quiet feed, warming up, disconnected, stopped); the tab's lapse rule names both labels; a late node family keeps its blocks
+    schema_text = texts["schema/metrics.v1.json"]
+    for rel, text in (("README.md", readme), ("docs/SNAPSHOT.md", snap_doc), ("schema/metrics.v1.json", schema_text), ("plugin.yaml", texts["plugin.yaml"]),
+                      ("docs/ENDPOINTS.md", docs["docs/ENDPOINTS.md"]), ("skills/hyperliquid-commentary/SKILL.md", skill)):
+        for gone in ("isn't fresh at build time", "while the trades feed isn't fresh", "when those aren't fresh", "while trades aren't fresh",
+                     "when trades aren't fresh", "trades not fresh", "trades freshness isn't fresh", "l2Book isn't fresh", "book isn't fresh",
+                     "withheld when it isn't fresh", "lapses by serving time", "has lapsed by then", "gates on that field is withheld",
+                     "relabelled delayed (market.labelled)", "withheld again when the book lapses"):
+            assert gone not in text, (rel, gone)
+    assert ("A grouped ladder whose book has stopped progressing (stale, at build time or by the time it is served or shown) is withheld whole, with the reason: "
+            "`{reason}` in place of the ladder, never a stale grouped ladder; one whose book is delayed or clock-unverified keeps its rows and carries the book's "
+            "status beside them (`freshness`).") in snap_doc
+    assert ("relabelled, `delayed` past the limit by more than the clock bound, `unverified` within the bound of it (market.labelled, values kept), and only a lapse "
+            "to stale withholds (a field shown delayed or unverified at build is withheld once its progress age passes its max age") in snap_doc
+    assert snap_doc.count("while the trades values are withheld (stale, a quiet feed, warming up, disconnected, stopped") == 3     # flow.cvd, deck.move, deck.watch
+    assert "under a delayed or clock-unverified trades status they are shown, that status their label (the tab prints it beside the measurement)" in snap_doc
+    assert readme.count("withheld with the reason only while the trades values are withheld (stale, a quiet feed, warming up, disconnected, stopped)") == 2
+    assert "while those fields' values are withheld (stale, a quiet feed, warming up, disconnected, stopped), at build time and while a snapshot is served or on screen" in readme
+    assert 'relabelled "delayed" or "unverified" (past the limit by more than the clock bound, or within the bound of it), and only a field with no progress' in readme
+    assert "every value the build gates on a field that has lapsed to stale is withheld as the build withholds it (" in sl
+    met = s["metrics"]
+    for key, phrase in (("book.best_bid", "null with the reason while the fast book's values are withheld (stale, warming up, disconnected, stopped), shown under a delayed or clock-unverified status"),
+                        ("book.best_ask", "null with the reason while the fast book's values are withheld (stale, warming up, disconnected, stopped), shown under a delayed or clock-unverified status"),
+                        ("book.largest_level", "withheld with the ladder while the 20-level book's values are withheld (stale, warming up, disconnected, stopped), kept under a delayed or clock-unverified status"),
+                        ("flow.cvd_bucket", "any bucket while the trades values are withheld (stale, a quiet feed, warming up, disconnected, stopped), has null"),
+                        ("flow.large_print", "while the trades values are withheld (stale, a quiet feed, warming up, disconnected, stopped; the prints themselves are listed as timed trades)"),
+                        ("deck.watch", "while the trades values are withheld (stale, a quiet feed, warming up, disconnected, stopped) at build time, and at the served or shown age when trades lapse to stale"),
+                        ("deck.watch", "withheld while its values are withheld or when it lapses to stale (under a delayed or clock-unverified status the price stays, with price_status)"),
+                        ("deck.path", "when the window is incomplete or the trades values are withheld (stale, a quiet feed, warming up, disconnected, stopped; the card's regime reason covers it)"),
+                        ("deck.dominated_by", "(absent when the window is incomplete or the trades values are withheld: stale, a quiet feed, warming up, disconnected, stopped)"),
+                        ("node.stop_walk_ratio", "a book BEHIND or STALE by the time a latest snapshot is served keeps it: late node data is labelled, never withheld"),
+                        ("node.stop_clusters", "without a valid book (a book BEHIND or STALE by the time a latest snapshot is served keeps them)"),
+                        ("node.stop_census", "(one BEHIND or STALE by the time a latest snapshot is served keeps them; only a view no longer usable by then withholds them)")):
+        assert phrase in met[key]["completeness_rule"], (key, phrase)
+    assert "(the trades values withheld: stale, a quiet feed, warming up, disconnected, stopped), it is null with that reason, never 0" in met["flow.cvd_bucket"]["slice"]
+    assert "a flow family BEHIND or STALE by then keeps the map, its freshness the aged status (aged_by_ms) and its as_of_note re-stated at the served delay" in met["node.flow_map"]["served_latest"]
+    assert ("withheld with the reason while the trades values are withheld (stale, a quiet feed, warming up, disconnected, stopped), at build time, when a latest snapshot "
+            "is served (serving_public) and on screen (the tab reads the aged trades block), and shown under a delayed or clock-unverified trades status, that status "
+            "their label") in s["alerts"]["move"]["completeness_rule"]
     # the tool's own glossary names the new fields
     rt = SnapRT({"snapshot_id": "hd-x-1", "built_at": "2026-11-25T00:00:00Z", "built_at_ms": 0, "mode": "LIVE",
                  "served": {"latest": True, "age_s": 0.0}, "markets": {"BTC": {"market": "BTC", "node": None}}})

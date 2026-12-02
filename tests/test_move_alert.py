@@ -630,6 +630,15 @@ def test_docs_name_the_settings_the_route_and_the_words():
     assert "`builtin=1`" in texts["README.md"] and "synthesized in the browser is the fallback" in texts["README.md"]
     assert "already has focus is never prefixed" in texts["README.md"]
     assert "oldest whole 15 s bucket inside the current coverage segment" in texts["README.md"]
+    # the move rows (a re-check of Dec 2): a delayed or clock-unverified measurement is shown with the trades status as its label,
+    # at serving and on screen; only withheld trades values (stale, a quiet feed, warming up, disconnected, stopped) withhold it
+    assert "withheld with the reason while the trades feed isn't fresh" not in texts["README.md"]
+    assert texts["README.md"].count("withheld with the reason only while the trades values are withheld (stale, a quiet feed, warming up, disconnected, stopped)") == 2
+    assert "shown under a delayed or clock-unverified trades status (the trades status beside it is its label)" in texts["README.md"]
+    assert "a delayed or clock-unverified measurement with the trades status beside it and the reason in its hover" in texts["README.md"]
+    assert "when trades aren't fresh" not in texts["docs/SNAPSHOT.md"] and "while trades aren't fresh" not in texts["schema/metrics.v1.json"]
+    assert "under a delayed or clock-unverified trades status they are shown, that status their label" in texts["docs/SNAPSHOT.md"]
+    assert "shown under a delayed or clock-unverified trades status, that status their label" in schema.load()["alerts"]["move"]["completeness_rule"]
 
 
 # --- 15: replay -----------------------------------------------------------------------------------------------------

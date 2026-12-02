@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers import NS, T0, build, make_desk
 from test_tab_late_tone import APP, CSS, DIST, _block, _block_spans, _component, _run_block, needs_node
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -323,6 +324,48 @@ def test_t2_a_withhold_on_screen_marks_the_block_withheld_and_not_advancing():
     assert [l["field"] for l in py["labelled"]] == [l["field"] for l in late["labelled"]] == ["trades"]
     assert sorted(u["field"] for u in py["unavailable"]) == sorted(u["field"] for u in late["unavailable"]) == ["activeAssetCtx", "book_fast"]
     assert py["book"]["top"]["best_bid"]["value"] is None and py["context"]["mark"]["value"] is None
+    # A context of nulls (the build after on_ctx({"ctx": {}}), a re-check of Dec 2): the build's block says values "shown"
+    # beside null values with their own reasons, and the tab judged the block on the measurements, so it kept saying
+    # values "shown", feed_advancing true past the max age while the tools withheld. The ctx block, its unavailable entry
+    # and the nulls' reasons now follow the values' rule whether or not a measurement is non-null: block by block with
+    # age_market at 5 s (the receipt-only reason restated) and at 31 s (withheld), the suffix separator the one wording apart.
+    desk = make_desk(markets=("BTC",))
+    desk.markets["BTC"].on_connect(1)
+    desk.markets["BTC"].on_ctx({"coin": "BTC", "ctx": {}}, 0, T0)
+    m1 = build(desk, int(0.4 * NS))["markets"]["BTC"]
+    f1 = m1["freshness"]["ctx"]
+    assert (f1["status"], f1["values"], f1["feed_advancing"], f1["progress_age_s"], f1["max_age_s"]) == ("unverified", "shown", True, 0.4, 20.0)
+    assert m1["context"]["mark"] == {"value": None, "unit": "USD", "reason": "unavailable"}
+    p1 = {"served": {"latest": True, "age_s": 0.0}, "market": m1}
+
+    def ctx_view(mk):
+        sep = lambda s: s.replace(", no new snapshot", "; no new snapshot")        # noqa: E731
+        f = mk["freshness"]["ctx"]
+        return {"flags": (f["status"], f["values"], f["feed_advancing"]), "progress_age_s": f["progress_age_s"], "reason": sep(f["reason"]),
+                "unavailable": [dict(u, reason=sep(u["reason"])) for u in mk["unavailable"] if u["field"] == "activeAssetCtx"],
+                "labelled": [l for l in mk["labelled"] if l["field"] == "activeAssetCtx"],
+                "context": {k: (dict(v, reason=sep(v["reason"])) if isinstance(v, dict) and "reason" in v else v) for k, v in mk["context"].items()}}
+
+    for age in (5.0, 31.0):
+        tab, served = ctx_view(_age_shown(p1, age)["market"]), ctx_view(age_market(m1, age, "no new snapshot for %d s" % age))
+        assert tab == served, (age, tab, served)
+    five = ctx_view(_age_shown(p1, 5.0)["market"])
+    assert five["flags"] == ("unverified", "shown", True) and five["progress_age_s"] == 5.4
+    assert five["reason"] == "activeAssetCtx carries no source timestamp, so its source age is unknown (a changed value was received 5.4 s ago)"
+    assert five["unavailable"] == [{"field": "activeAssetCtx", "status": "unverified", "reason": five["reason"]}]
+    assert five["context"]["mark"] == {"value": None, "unit": "USD", "reason": "unavailable"}         # a null keeps its own reason
+    assert five["context"]["mid"]["reason"] == "midPx absent"
+    late = ctx_view(_age_shown(p1, 31.0)["market"])
+    assert late["flags"] == ("unverified", "withheld", False) and late["progress_age_s"] == 31.4
+    assert late["reason"] == ("no changed context for longer than the max age (no source time; cadence undocumented) "
+                              "(no progress for 31.4 s, max age 20 s); no new snapshot for 31 s")
+    assert late["unavailable"] == [{"field": "activeAssetCtx", "status": "unverified", "reason": late["reason"]}] and late["labelled"] == []
+    assert late["context"]["mark"] == {"value": None, "unit": "USD", "reason": "activeAssetCtx unverified: " + late["reason"]}
+    assert all(v["value"] is None and v["reason"] == late["context"]["mark"]["reason"] for k, v in late["context"].items() if k != "units_note")
+    # within the allowance the tab keeps the snapshot as built past the max age (the owner, Nov 10); the tools withhold
+    held = _age_shown(p1, 25.0)["market"]["freshness"]["ctx"]
+    assert (held["values"], held["feed_advancing"], held["progress_age_s"]) == ("shown", True, 25.4)
+    assert age_market(m1, 25.0, "no new snapshot for 25 s")["freshness"]["ctx"]["values"] == "withheld"
 
 
 @needs_node
@@ -407,7 +450,7 @@ def test_t6_the_updated_blocks_pin_their_constants_and_words():
     assert sum(1 for a, b in _block_spans(APP) if any(a <= m.start() < b for m in re.finditer(re.escape(lines[0]), APP))) == 1
     assert '"no new snapshot for "' in age and '"no new snapshot for "' in val and '"; no new snapshot for "' in _component("lateNote")
     assert "catching_up_hold_ms" in age and "screen_lag_ms" in age and "labelled" in age and "price_status" in age
-    assert 'reason: l[1] + "; " + when' in age and '" s); " + when : null' in age
+    assert 'reason: l[1] + "; " + when' in age and '" s, max age " + f0.max_age_s + " s); " + when' in age
     # the lapse gate (a review of Nov 25): every shown field on its progress, a fresh one on its source time, ctx apart
     assert 'const shown = f.values === undefined ? f.status === "fresh" : f.values === "shown";' in age
     assert 'if (f.status !== "fresh") return null;' in age and 'if (k === "ctx") return;' in age
@@ -418,6 +461,16 @@ def test_t6_the_updated_blocks_pin_their_constants_and_words():
     assert 'values: l[0] === "stale" ? "withheld" : "shown"' in age and 'if (l[0] === "stale") o.feed_advancing = false;' in age
     assert '(l[0] === "stale" ? withholds : relabels)[k]' in age and '=== "delayed" ? relabels' not in age
     assert 'if (lapsed) { fr2.ctx.values = "withheld"; fr2.ctx.feed_advancing = false; }' in age
+    # the context block is judged on the build's block, never on the measurements (a re-check of Dec 2): a context of
+    # nulls is withheld, listed and restated as a context with numbers is, and the block's reasons are the tools' words
+    assert "function ageContext(ms, f0) {" in age and "out.market = ageContext(ageMarket(m), (m.freshness || {}).ctx);" in age
+    assert ('const shownCtx = f0.status === "unverified" && NUM(f0.progress_age_s) && NUM(f0.max_age_s) && '
+            "f0.progress_age_s <= f0.max_age_s;") in age
+    assert "if (!shown.length) return ms;" not in age and "function ageContext(ms) {" not in age
+    assert 'const gone = lapsed ? field + " unverified: " + reason : null;' in age and "if (lapsed) out2.context = withhold(ctx0, gone);" in age
+    assert '" carries no source timestamp, so its source age is unknown (a changed value was received " + prog.toFixed(1) + " s ago)"' in age
+    assert '" carries no source timestamp; a changed value was received " + age.toFixed(1) + " s ago"' in age
+    assert ".concat([{ field: field, status: \"unverified\", reason: reason }])" in age
     assert 'values: l[0] === "delayed" ? "shown" : "withheld"' not in age
     assert "delete o.price_status; delete o.price_status_reason;" in age
     assert 'f.status !== "fresh" || !screenLag' not in age

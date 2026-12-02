@@ -22246,41 +22246,54 @@
     // Context values served marked unverified (schema 1.3.0: activeAssetCtx carries no source timestamp, so the
     // plugin serves the value with status "unverified" and received_age_s): on screen the receipt age grows, and
     // past the family's max age the value goes back to null with the reason, as hl_desk/serving_public.py does;
-    // the chart's mark and oracle lines go with it.
-    function ageContext(ms) {
-      const ctx0 = ms.context;
+    // the chart's mark and oracle lines go with it. The rule is judged on the build's ctx block alone (`f0`, as
+    // serving_public._shown_context and context_lapse read it: unverified within its max age at build), never on
+    // the measurements, so a context of nulls (a review of Dec 2) moves its block, its unavailable entry and the
+    // nulls' reasons exactly as a context with numbers does; ageMarket has already advanced the block's ages.
+    function ageContext(ms, f0) {
       const f = (ms.freshness || {}).ctx;
-      if (!ctx0 || !f || !NUM(f.max_age_s)) return ms;
-      const shown = Object.keys(ctx0).filter(function (k) {
-        const v = ctx0[k];
-        return !!(v && typeof v === "object" && !Array.isArray(v) && v.status === "unverified" && NUM(v.received_age_s) &&
-          v.value !== null && v.value !== undefined);
-      });
-      if (!shown.length) return ms;
-      // ageMarket has already added ageS to freshness.ctx.progress_age_s (aged_by_s says so); don't add it twice.
-      const prog = NUM(f.progress_age_s) ? f.progress_age_s + (NUM(f.aged_by_s) ? 0 : ageS) : null;
-      const lapsed = screenLag && prog !== null && prog > f.max_age_s;
-      const gone = lapsed ? "activeAssetCtx unverified: no changed context for longer than the max age (no source time; cadence undocumented) " +
-        "(no progress for " + prog.toFixed(1) + " s, max age " + f.max_age_s + " s); " + when : null;
-      const ctx = {};
-      Object.keys(ctx0).forEach(function (k) {
-        const v = ctx0[k];
-        if (shown.indexOf(k) < 0) { ctx[k] = v; return; }
-        const age = Math.round((v.received_age_s + ageS) * 1000) / 1000;
-        ctx[k] = lapsed
-          ? { value: null, unit: v.unit, reason: gone }
-          : Object.assign({}, v, { received_age_s: age, reason: "activeAssetCtx carries no source timestamp; a changed value was received " + age.toFixed(1) + " s ago" });
-      });
+      if (!f || !f0) return ms;
+      const shownCtx = f0.status === "unverified" && NUM(f0.progress_age_s) && NUM(f0.max_age_s) && f0.progress_age_s <= f0.max_age_s;
+      if (!shownCtx) return ms;                 // withheld at build: only its ages advanced (ageMarket), as age_market leaves it
+      const field = f0.field || "activeAssetCtx";
+      const prog = f0.progress_age_s + ageS;    // the receipt age of the last changed context as of now
+      const lapsed = screenLag && prog > f0.max_age_s;
+      // the block's reason: the lapse (serving_public.context_lapse), or the receipt-only reason restated at this age
+      // (freshness.receipt_only_reason), both worded as the tools word them
+      const reason = lapsed
+        ? "no changed context for longer than the max age (no source time; cadence undocumented) (no progress for " + prog.toFixed(1) + " s, max age " + f0.max_age_s + " s); " + when
+        : field + " carries no source timestamp, so its source age is unknown (a changed value was received " + prog.toFixed(1) + " s ago)";
+      const gone = lapsed ? field + " unverified: " + reason : null;      // the values' reason once withheld
       const fr2 = Object.assign({}, ms.freshness);
-      fr2.ctx = Object.assign({}, f, { reason: lapsed ? gone : "activeAssetCtx carries no source timestamp; a changed value was received " +
-        (NUM(prog) ? prog.toFixed(1) : "?") + " s ago" });
+      fr2.ctx = Object.assign({}, f, { reason: reason });
       // withheld values: the block says so too (values withheld, no progress within the max age), as serving_public marks it
       if (lapsed) { fr2.ctx.values = "withheld"; fr2.ctx.feed_advancing = false; }
-      const out2 = Object.assign({}, ms, { context: ctx, freshness: fr2 });
-      if (Array.isArray(ms.unavailable)) {
-        out2.unavailable = ms.unavailable.map(function (u) {
-          return u && (u.field === f.field || u.field === "activeAssetCtx") ? Object.assign({}, u, { reason: fr2.ctx.reason }) : u;
-        });
+      const out2 = Object.assign({}, ms, { freshness: fr2 });
+      const ctx0 = ms.context;
+      if (ctx0 && typeof ctx0 === "object") {
+        if (lapsed) out2.context = withhold(ctx0, gone);      // every measurement null with the reason (serving_public._withhold_metrics)
+        else {
+          // a shown measurement's receipt age grows and its reason says so (util.mark_unverified); a null keeps its own reason
+          const ctx = {};
+          Object.keys(ctx0).forEach(function (k) {
+            const v = ctx0[k];
+            const measured = !!(v && typeof v === "object" && !Array.isArray(v) && NUM(v.received_age_s) && v.value !== null && v.value !== undefined);
+            if (!measured) { ctx[k] = v; return; }
+            const age = Math.round((v.received_age_s + ageS) * 1000) / 1000;
+            ctx[k] = Object.assign({}, v, { status: "unverified", received_age_s: age,
+              reason: field + " carries no source timestamp; a changed value was received " + age.toFixed(1) + " s ago" });
+          });
+          out2.context = ctx;
+        }
+      }
+      // the field's entry in unavailable (ctx is listed there, never fresh) carries the block's reason: restated in place
+      // while the values are shown, replaced once they are withheld (and labelled never keeps it), as age_market lists them
+      const isCtx = function (x) { return !!(x && typeof x === "object" && (x.field === field || x.field === "activeAssetCtx")); };
+      if (lapsed) {
+        out2.unavailable = (ms.unavailable || []).filter(function (u) { return !isCtx(u); }).concat([{ field: field, status: "unverified", reason: reason }]);
+        if (Array.isArray(ms.labelled)) out2.labelled = ms.labelled.filter(function (l) { return !isCtx(l); });
+      } else if (Array.isArray(ms.unavailable)) {
+        out2.unavailable = ms.unavailable.map(function (u) { return isCtx(u) ? Object.assign({}, u, { reason: reason }) : u; });
       }
       if (gone && ms.chart) {
         const lines = ms.chart.price_lines || [];
@@ -22310,7 +22323,7 @@
         });
         m.wallets = w;
       }
-      out.market = ageContext(ageMarket(m));
+      out.market = ageContext(ageMarket(m), (m.freshness || {}).ctx);
     }
     // Past the allowance the node connection block says so too (the strip's connection chip dates its hover by it).
     if (screenLag && data.node_status && data.node_status.live && data.node_status.live.connection) {
