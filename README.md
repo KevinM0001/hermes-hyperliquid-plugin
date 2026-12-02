@@ -27,13 +27,17 @@ Hermes >= 0.23.0 (tested on v0.23.0, v0.23.4 and v0.23.5), Linux, macOS or WSL2;
 
 ## What you get
 
-![Desk page](docs/screenshots/01-desk.png)
+![The Desk page with the Stop clusters layer on](docs/screenshots/07-stop-clusters.png)
 
-The Desk page with the Stop clusters layer on: the node's waiting stops drawn beside the candles, see what the tape does not show; resting depth and taker flow are the other layers, with the ladder, the tape and depth.
+The Desk page with the Stop clusters layer on: the node's waiting stops drawn beside the candles, see what the tape does not show. Resting depth and taker flow are the other layers; the ladder, the tape and depth sit beside the chart.
 
-![Flow Deck and wallets](docs/screenshots/03-flow-deck.png)
+![Who is aggressive: the window's takers and the large prints](docs/screenshots/08-who-is-aggressive.png)
 
-The Flow Deck: each market's regime in plain words, burst and move alerts, the wallets behind the volume with drill-down to their trades and account state.
+Who is aggressive: every public trade with the wallets behind it, the window's net flow and its cumulative line, and the large prints as they land.
+
+![The Flow Deck card with the node's fills by position effect](docs/screenshots/09-order-flow.png)
+
+Is price moving because longs are exiting and shorts covering, or because new longs and shorts are entering? Know the difference: from the node, every fill by its effect on the taker's position, summed per side.
 
 ![Ask Hermes](docs/screenshots/06-ask-hermes.png)
 

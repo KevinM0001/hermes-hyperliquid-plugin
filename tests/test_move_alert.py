@@ -381,7 +381,7 @@ def test_a_collector_restart_starts_the_rule_afresh():
 def test_an_unaligned_segment_start_excludes_the_straddling_buckets_counted_trades():
     """The window is whole 15 s buckets that start after the segment start: a counted trade in the bucket the segment start
     falls into is in the store's window (hl_desk.trades) but enters neither samples nor price_from, so the alert's from_ms
-    is at or after window_start_ms, which is after segment_start_ms (the README's 'oldest whole 15 s bucket inside the
+    is at or after window_start_ms, which is after segment_start_ms (the reference's 'oldest whole 15 s bucket inside the
     current coverage segment')."""
     desk = make_desk(move_alert_5m_pct={"BTC": 2.0}, move_alert_1h_pct={"BTC": 0})
     ms = desk.markets["BTC"]

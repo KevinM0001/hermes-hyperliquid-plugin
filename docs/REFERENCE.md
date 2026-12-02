@@ -17,7 +17,7 @@ Hyperliquid Desk is an independent, open-source plugin. It is not affiliated wit
 
 It's read-only. There is no order code, no exchange endpoint, no signing and no trading or wallet key; the only credential is the optional node feed key described under Node mode. Markets: `BTC`, `ETH`, `SOL`, `HYPE`, `xyz:SP500`, `xyz:XYZ100`; each must pass a metadata check against Hyperliquid's info endpoint, and unknown markets are unsupported.
 
-Requires **Hermes >= 0.23.0** (tested on v0.23.0 and v0.23.4), on Linux, macOS or WSL2; see Platforms below.
+Requires **Hermes >= 0.23.0** (tested on v0.23.0, v0.23.4 and v0.23.5), on Linux, macOS or WSL2; see Platforms below.
 
 ## First run in detail
 

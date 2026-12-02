@@ -34,7 +34,7 @@ def test_the_readme_is_the_short_page():
     assert README.splitlines()[0] == "# Hyperliquid Desk for Hermes"
     # the catalog's install line comes first, with the enable line, before the first screenshot of the tab
     install = README.index("hermes plugins install hyperliquid-desk")
-    assert install < README.index("hermes plugins enable hyperliquid-desk") < README.index("docs/screenshots/01-desk.png")
+    assert install < README.index("hermes plugins enable hyperliquid-desk") < README.index("docs/screenshots/07-stop-clusters.png")
     assert README.count("through Hermes's package manager, with no prompt") == 2
     assert "Hermes >= 0.23.0 (tested on v0.23.0, v0.23.4 and v0.23.5)" in README
     for s in ("Twelve agent tools", "`hl_market`, `hl_flow`, `hl_context`, `hl_status`, `hl_alerts`, `hl_wallets`, `hl_candles`, `hl_structure`, "
@@ -78,11 +78,12 @@ def test_the_readme_keeps_the_rule_13_sentences():
 
 def test_the_readme_images_are_in_the_tree_at_their_sizes():
     shots = ROOT / "docs" / "screenshots"
-    for name, size in (("hero-stop-map.png", (740, 460)), ("data-flow.png", (1600, 900)), ("card.png", (1200, 600))):
+    for name, size in (("hero-stop-map.png", (1480, 932)), ("data-flow.png", (1600, 900)), ("card.png", (2400, 1200)),
+                       ("07-stop-clusters.png", (2044, 1058)), ("08-who-is-aggressive.png", (860, 1154)), ("09-order-flow.png", (2000, 362))):
         assert _png_size(shots / name) == size, name
     images = re.findall(r"^!\[[^\]]*\]\(([^)\s]+)\)$", README, flags=re.M)
     assert images[:1] == ["docs/screenshots/hero-stop-map.png"] and "docs/screenshots/data-flow.png" in images
-    assert len(images) == 5
+    assert len(images) == 6
     for rel in images:
         assert (ROOT / rel).is_file() and rel.startswith("docs/screenshots/") and rel.endswith(".png"), rel
     # the catalog entry's card and gallery files are in the tree too
