@@ -3,7 +3,7 @@
   "label": "Hyperliquid Desk",
   "description": "Live Hyperliquid public-data desk: price ladder, tape, aggressive flow, observed depth, the Flow Deck, wallets and a price chart, each value with its provenance and freshness. Read-only; no orders.",
   "icon": "Activity",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "tab": {
     "path": "/hyperliquid-desk",
     "position": "end"

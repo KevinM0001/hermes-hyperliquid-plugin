@@ -9,7 +9,7 @@ maintainer: KevinM0001
 tier: community
 category: tools
 requires_hermes: ">=0.23.0"
-version: "1.1.0"
+version: "1.1.1"
 image: "https://raw.githubusercontent.com/KevinM0001/hermes-hyperliquid-plugin/<SHA>/docs/screenshots/card.png"
 screenshots:
   - "https://raw.githubusercontent.com/KevinM0001/hermes-hyperliquid-plugin/<SHA>/docs/screenshots/01-desk.png"

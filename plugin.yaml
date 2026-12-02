@@ -1,5 +1,5 @@
 name: hyperliquid-desk
-version: 1.1.0
+version: 1.1.1
 description: Live Hyperliquid dashboard tab, market tools and a commentary skill on Hyperliquid's public data, with node panels from a hosted relay (on by default, can be turned off) or your own engine feed. Read-only; no orders, no trading keys.
 author: KevinM0001
 manifest_version: 2
