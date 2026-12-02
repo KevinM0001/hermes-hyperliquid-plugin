@@ -222,7 +222,7 @@ def test_bell_control_once_in_the_header_top_row_and_its_wording():
                 'className: "hd-bell-play", title: "preview"', '}, "play")', "props.onPick(x[0]); close(true);", "props.onPreview(x[0]);",
                 '"Alerts: off"', '"Alerts: chime"', '"Alerts: custom file"', '"Alerts: custom (unavailable)"',
                 '["off", "Off", "no sound; the banner and the title flash still show"]',
-                '["chime", "Chime", "the built-in two-note uh-oh clip"]',
+                '["chime", "Chime", "the built-in throwback two-note uh-oh clip"]',
                 '["custom", "Custom file", "the file named in alert_sound_file"]',
                 'const RULE = "Sound for new move alerts; the choice is kept in this browser.";',
                 'const customDown = !props.customOk || props.clipState === "failed";',
@@ -613,10 +613,10 @@ def test_bell_label_reads_the_choice_and_the_menu_lists_the_three():
     assert m["menu"] == "menu" and m["expanded"] == "true"
     assert [(i["name"], i["role"], i["checked"], i["disabled"]) for i in m["items"]] == [
         ("Off", "menuitemradio", "false", False), ("Chime", "menuitemradio", "true", False), ("Custom file", "menuitemradio", "false", False)]
-    assert [i["desc"] for i in m["items"]] == ["no sound; the banner and the title flash still show", "the built-in two-note uh-oh clip",
+    assert [i["desc"] for i in m["items"]] == ["no sound; the banner and the title flash still show", "the built-in throwback two-note uh-oh clip",
                                                 "the file named in alert_sound_file: not loaded yet"]
     assert m["items"][0]["title"] == "no sound; the banner and the title flash still show"
-    assert m["items"][1]["title"] == "the built-in two-note uh-oh clip; built-in clip: ready; if the browser refuses to play it, a synthesized chime plays instead"
+    assert m["items"][1]["title"] == "the built-in throwback two-note uh-oh clip; built-in clip: ready; if the browser refuses to play it, a synthesized chime plays instead"
     assert m["items"][2]["title"] == "the file named in alert_sound_file; custom sound: not loaded yet (loads on your first click)"
     assert [(p["label"], p["title"], p["text"], p["disabled"]) for p in m["plays"]] == [("preview Chime", "preview", "play", False),
                                                                                          ("preview Custom file", "preview", "play", False)]

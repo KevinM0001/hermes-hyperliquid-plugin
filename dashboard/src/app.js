@@ -709,7 +709,7 @@
       "A tab in the background does not poll, so it sounds and flashes only while it is on screen (a visible but unfocused window counts); " +
       "alerts raised meanwhile appear in the banner when it comes back, without a sound. Only an alert the snapshot itself says is under a minute old sounds, once.";
     const ITEMS = [["off", "Off", "no sound; the banner and the title flash still show"],
-      ["chime", "Chime", "the built-in two-note uh-oh clip"],
+      ["chime", "Chime", "the built-in throwback two-note uh-oh clip"],
       ["custom", "Custom file", "the file named in alert_sound_file"]];
     const mode = props.mode;
     const locked = mode !== "off" && !props.unlocked;
@@ -5778,7 +5778,7 @@
     try { if (name) window.sessionStorage.setItem(HD_MARKET_KEY, name); } catch (e) { /* storage blocked */ }
   }
 
-  // The alert sound choice, kept in this browser's local storage: off (the default), the built-in two-note
+  // The alert sound choice, kept in this browser's local storage: off (the default), the built-in throwback two-note
   // uh-oh clip, or the file named in alert_sound_file. Guarded like the fold states.
   const HD_SOUND_KEY = "hyperliquid-desk.sound";
   const SOUND_MODES = ["off", "chime", "custom"];

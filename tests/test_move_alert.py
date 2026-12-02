@@ -607,7 +607,7 @@ def test_docs_name_the_settings_the_route_and_the_words():
     for rel in ("README.md", "docs/REFERENCE.md", "docs/SNAPSHOT.md", "docs/ENDPOINTS.md"):
         assert "alert-sound" in texts[rel], rel
     for rel in ("README.md", "docs/REFERENCE.md", "plugin.yaml"):
-        assert "two-note uh-oh clip" in texts[rel] and "uh-oh chime" not in texts[rel], rel
+        assert "throwback two-note uh-oh clip" in texts[rel] and "uh-oh chime" not in texts[rel], rel
     for rel in ("docs/SNAPSHOT.md", "skills/hyperliquid-commentary/SKILL.md"):
         assert "from_time" in texts[rel], rel
     for rel in ("docs/REFERENCE.md", "skills/hyperliquid-commentary/SKILL.md"):
@@ -627,7 +627,7 @@ def test_docs_name_the_settings_the_route_and_the_words():
     for rel in ("docs/REFERENCE.md", "docs/ENDPOINTS.md"):
         assert "final path component" in texts[rel] and "parent directories are followed" in texts[rel], rel
     for rel in ("README.md", "docs/REFERENCE.md"):
-        assert "a bundled two-note uh-oh clip" in texts[rel] and "no audio file is bundled" not in texts[rel], rel
+        assert "a bundled throwback two-note uh-oh clip" in texts[rel] and "no audio file is bundled" not in texts[rel], rel
     assert "`builtin=1`" in texts["docs/REFERENCE.md"] and "synthesized in the browser is the fallback" in texts["docs/REFERENCE.md"]
     assert "already has focus is never prefixed" in texts["docs/REFERENCE.md"]
     assert "oldest whole 15 s bucket inside the current coverage segment" in texts["docs/REFERENCE.md"]

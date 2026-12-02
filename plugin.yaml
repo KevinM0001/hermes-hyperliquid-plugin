@@ -102,4 +102,4 @@ config_schema:
     type: str
     default: ""
     label: Alert sound file
-    description: Optional. The absolute path of a sound file on the machine that runs Hermes (.wav, .mp3, .ogg, .oga, .m4a, .flac or .aac, at most 2 MB, not a symbolic link) that the dashboard tab can play on a new move alert instead of its built-in two-note uh-oh clip. Empty means no custom sound. A file that can't be fetched or played falls back to the built-in clip. The plugin reads the file only when the tab asks for it, never writes it and never shows its path. The browser plays sound only after a click or key press on the page.
+    description: Optional. The absolute path of a sound file on the machine that runs Hermes (.wav, .mp3, .ogg, .oga, .m4a, .flac or .aac, at most 2 MB, not a symbolic link) that the dashboard tab can play on a new move alert instead of its built-in throwback two-note uh-oh clip. Empty means no custom sound. A file that can't be fetched or played falls back to the built-in clip. The plugin reads the file only when the tab asks for it, never writes it and never shows its path. The browser plays sound only after a click or key press on the page.
