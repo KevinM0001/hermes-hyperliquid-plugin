@@ -1,7 +1,7 @@
 """The tab's side of the move alert (schema alerts.move): the pure moveAlertPlayback block run under node on two clocks
 that never meet (the snapshot's own built_at_ms decides what is news; the browser's Date.now() only times the title
 flash), and structural checks on the tab source, its bundle and its stylesheet (as tests/test_review_20261111_cards.py
-does for the fold toggle): the Sound control once inside the header, the storage key, the one authenticated GET of the
+does for the fold toggle): the bell control once inside the header's top row, the storage key, the one authenticated GET of the
 alert-sound route, the reducer effect outside the pinned blocks, the audio lifecycle inside AppInner, and deck[n].move
 read by MoveRuleLine alone; and the pure playAlertSound block run under node with stand-in media elements: the bundled
 clip plays for the chime mode, the custom file first for the custom mode, and the synthesized chime is the last fallback."""
@@ -206,28 +206,54 @@ def test_move_alert_playback_two_clocks_never_mixed():
             assert s["state_keys"] == ["dismissed", "flash_until_ms", "primed", "recent", "seen"], name
 
 
-def test_sound_control_once_in_the_header_and_its_wording():
-    assert APP.count("h(SoundControl, {") == 1 and "h(SoundControl, {" in _component("Header")
-    ctl = _component("SoundControl")
-    for word in ("click", "background", '"SOUND OFF"', '"CHIME"', '"CUSTOM"', "a visible but unfocused window counts",
-                 "Only an alert the snapshot itself says is under a minute old sounds, once.",
-                 "stops as soon as this window is focused"):
-        assert word in ctl, word
-    assert "click the page to enable" in APP
+def test_bell_control_once_in_the_header_top_row_and_its_wording():
+    """The owner's shape of Dec 2: the three-button segment gives way to one bell at the top row's far right, after the
+    market tabs, with a menu of the three choices and a preview beside each sound; the feed row keeps only the feed's
+    line, its control and the Ask Hermes button. The sound modes, their key and the clip states keep their wording."""
+    header = _component("Header")
+    assert APP.count("h(BellControl, {") == 1 and "h(BellControl, {" in header
+    top, feed = header.index('className: "hd-header-top"'), header.index('className: "hd-header-feed"')
+    assert top < header.index('className: "hd-markets"') < header.index("h(BellControl, {") < feed          # the top row, after the market tabs
+    assert feed < header.index("h(CollectorBox, {") < header.index("h(AskButton, {")                          # the feed row: the feed's line, the one green button
+    assert "SoundControl" not in APP and "hd-head-right" not in APP and "hd-head-right" not in CSS
+    bell = _component("BellControl")
+    for lit in ('className: cx("hd-bell", mode === "off" && "hd-bell-off")', '"aria-haspopup": "menu"', '"aria-expanded": open ? "true" : "false"',
+                'className: "hd-bell-menu", role: "menu"', 'role: "menuitemradio", "aria-checked": checked ? "true" : "false"', 'className: "hd-bell-item"',
+                'className: "hd-bell-play", title: "preview"', '}, "play")', "props.onPick(x[0]); close(true);", "props.onPreview(x[0]);",
+                '"Alerts: off"', '"Alerts: chime"', '"Alerts: custom file"', '"Alerts: custom (unavailable)"',
+                '["off", "Off", "no sound; the banner and the title flash still show"]',
+                '["chime", "Chime", "the built-in throwback two-note uh-oh clip"]',
+                '["custom", "Custom file", "the file named in alert_sound_file"]',
+                'const RULE = "Sound for new move alerts; the choice is kept in this browser.";',
+                'const customDown = !props.customOk || props.clipState === "failed";',
+                '"click the page to enable"', '"Escape"', '"ArrowDown"', '"ArrowUp"', "bellRef.current.focus()",
+                'document.addEventListener("keydown", onKey);', 'document.removeEventListener("keydown", onKey);',
+                'document.addEventListener("mousedown", onDown);', 'document.removeEventListener("mousedown", onDown);',
+                'h("svg", { width: 14, height: 14,', '"aria-hidden": "true"'):
+        assert lit in bell, lit
+    for word in ("click", "background", "a visible but unfocused window counts",
+                 "Only an alert the snapshot itself says is under a minute old sounds, once.", "stops as soon as this window is focused"):
+        assert word in bell, word
     for state in ("custom sound: not loaded yet (loads on your first click)", "custom sound: loading",
                   "custom sound: ready; if the browser refuses to play it, the built-in clip plays instead",
                   "custom sound failed to load; the built-in clip plays instead", "; the built-in clip plays instead",
                   "built-in clip: not loaded yet (loads on your first click)", "built-in clip: loading",
                   "built-in clip: ready; if the browser refuses to play it, a synthesized chime plays instead",
                   "built-in clip failed to load; a synthesized chime plays instead", "built-in clip unavailable: "):
-        assert state in ctl, state
-    assert "; the chime plays instead" not in ctl and "uh-oh chime" not in ctl
-    assert "Sound for new move alerts: off, the built-in throwback two-note uh-oh clip, or the file named in alert_sound_file. " in ctl
-    assert 'x[0] === "chime" ? builtinTitle' in ctl and 'disabled: x[0] === "custom" && !props.customOk' in ctl
+        assert state in bell, state
+    assert "; the chime plays instead" not in bell and "uh-oh chime" not in bell
+    # the listeners live only while the menu is open: one effect, each add with its remove
+    assert bell.count("useEffect(") == 1 and bell.count("addEventListener(") == bell.count("removeEventListener(") == 2
+    for gone in ('"SOUND OFF"', '"CHIME"', '"CUSTOM"', "hd-toggle hd-sound", "SOUND_TITLE"):
+        assert gone not in APP, gone
+    assert all(ord(c) < 128 for c in bell)      # the bell is a path, not a glyph
     assert 'const HD_SOUND_KEY = "hyperliquid-desk.sound";' in APP
     assert 'const SOUND_MODES = ["off", "chime", "custom"];' in APP
     assert "hyperliquid-desk.tab" not in APP
     assert "loadedMs" not in APP
+    for sel in (".hd-header-feed {", ".hd-bellbox {", ".hd-bell {", ".hd-bell-menu {", ".hd-bell-item {", ".hd-bell-play {", ".hd-sound-hint {"):
+        assert sel in CSS, sel
+    assert "h(BellControl, {" in DIST and "hd-head-right" not in DIST
 
 
 def test_the_one_authenticated_get_of_the_alert_sound_route_and_the_build_guard_hygiene():
@@ -378,7 +404,7 @@ def test_the_banner_row_formats_only():
     q = _component("askEventQuestion")
     assert '", explain this " + a.market + " event at " + hms(a.at_ms) + " UTC: "' in q and "Use the hyperliquid commentary skill." in q
     assert re.search(r"\.hd-banner-ok \{([^}]*)\}", CSS).group(1).strip() == "border-color: var(--hd-ok);"
-    for sel in (".hd-banner-move {", ".hd-banner-move-item {", ".hd-banner-dismiss {", ".hd-sound .hd-btn-xs {", ".hd-sound-hint {",
+    for sel in (".hd-banner-move {", ".hd-banner-move-item {", ".hd-banner-dismiss {", ".hd-bell {", ".hd-sound-hint {",
                 ".hd-evtype-move {", ".hd-ev-rule-move {"):
         assert sel in CSS, sel
 
@@ -498,3 +524,105 @@ def test_play_alert_sound_prefers_the_loaded_clip_and_falls_back_to_the_chime():
     assert out["chime_loaded"]["times"] == [7, 0] and out["custom_loaded"]["times"] == [0, 7] and out["custom_refused"]["times"] == [0, 0]
     for name, res in out.items():
         assert res["r"] is (name not in ("no_ctx", "no_ctx_custom")), name
+
+
+def _run_bell(cases: dict) -> dict:
+    """The BellControl component under node with stand-ins for the tab's element factory, hooks and cx: h builds a plain
+    tree, useState hands back the initial value (its one boolean state, open, is forced true for a case that wants the
+    menu), useRef a holder, useEffect nothing. Each case is the component's props; the result lists the bell button's
+    label text, aria-label, title and state, whether the locked hint shows, and the menu's items (name, description,
+    role, checked, disabled, title) and play buttons (label, title, text, disabled)."""
+    bell = _component("BellControl")
+    script = ("function h(type, props) { const kids = Array.prototype.slice.call(arguments, 2); "
+              "return { type: typeof type === 'function' ? type.name : type, props: props || {}, children: kids }; }\n"
+              "let OPEN = false;\n"
+              "function useState(v) { return [v === false ? OPEN : v, function () {}]; }\n"
+              "function useRef(v) { return { current: v }; }\nfunction useEffect() {}\n"
+              "function cx() { return Array.prototype.slice.call(arguments).filter(Boolean).join(' '); }\n"
+              + bell + "\n"
+              "function text(n) { if (n === null || n === undefined || n === false) return ''; if (Array.isArray(n)) return n.map(text).join(''); "
+              "if (typeof n !== 'object') return String(n); return n.children.map(text).join(''); }\n"
+              "function find(n, cls, out) { if (n === null || n === undefined || n === false) return out; "
+              "if (Array.isArray(n)) { n.forEach(function (x) { find(x, cls, out); }); return out; } if (typeof n !== 'object') return out; "
+              "if ((n.props.className || '').split(' ').indexOf(cls) >= 0) out.push(n); n.children.forEach(function (x) { find(x, cls, out); }); return out; }\n"
+              "const cases = " + json.dumps(cases) + ";\nconst out = {};\n"
+              "for (const k in cases) {\n"
+              "  OPEN = !!cases[k].open;\n"
+              "  const r = BellControl(cases[k].props);\n"
+              "  const bell = find(r, 'hd-bell', [])[0];\n"
+              "  const items = find(r, 'hd-bell-item', []).map(function (b) { return { name: text(find(b, 'hd-bell-name', [])[0]), desc: text(find(b, 'hd-bell-desc', [])[0]),\n"
+              "    role: b.props.role, checked: b.props['aria-checked'], disabled: !!b.props.disabled, title: b.props.title }; });\n"
+              "  const plays = find(r, 'hd-bell-play', []).map(function (b) { return { label: b.props['aria-label'], title: b.props.title, text: text(b), disabled: !!b.props.disabled }; });\n"
+              "  const menu = find(r, 'hd-bell-menu', [])[0];\n"
+              "  out[k] = { label: text(find(bell, 'hd-bell-label', [])[0]), aria: bell.props['aria-label'], title: bell.props.title, expanded: bell.props['aria-expanded'],\n"
+              "    haspopup: bell.props['aria-haspopup'], off: (bell.props.className || '').indexOf('hd-bell-off') >= 0, hint: find(r, 'hd-sound-hint', []).map(text),\n"
+              "    menu: menu ? menu.props.role : null, items: items, plays: plays };\n"
+              "}\n"
+              "process.stdout.write(JSON.stringify(out));\n")
+    r = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, timeout=30, check=True)
+    return json.loads(r.stdout)
+
+
+def _bell_props(mode, **kw):
+    p = {"mode": mode, "customOk": True, "customReason": None, "clipState": None, "builtinOk": True, "builtinReason": None, "builtinState": "ready",
+         "unlocked": True, "onPick": None, "onPreview": None}
+    p.update(kw)
+    return p
+
+
+@needs_node
+def test_bell_label_reads_the_choice_and_the_menu_lists_the_three():
+    """The bell's label for each mode, the custom-unavailable case (the file not served, or its load failed), the locked
+    hint, the title's rule and state detail, and the menu: closed by default, three radio items with the clip states in
+    their titles and a preview beside each sound when open, the custom item and its preview disabled while the file
+    isn't served."""
+    out = _run_bell({
+        "off": {"props": _bell_props("off")},
+        "off_locked": {"props": _bell_props("off", unlocked=False)},
+        "chime": {"props": _bell_props("chime")},
+        "chime_locked": {"props": _bell_props("chime", unlocked=False, builtinState=None)},
+        "custom_ready": {"props": _bell_props("custom", clipState="ready")},
+        "custom_loading": {"props": _bell_props("custom", clipState="loading")},
+        "custom_not_served": {"props": _bell_props("custom", customOk=False, customReason="no alert_sound_file set")},
+        "custom_failed": {"props": _bell_props("custom", clipState="failed")},
+        "menu_chime": {"props": _bell_props("chime"), "open": True},
+        "menu_custom_not_served": {"props": _bell_props("custom", customOk=False, customReason="no alert_sound_file set", builtinState="loading"), "open": True},
+    })
+    labels = {k: v["label"] for k, v in out.items()}
+    assert labels["off"] == labels["off_locked"] == "Alerts: off" and out["off"]["off"] is True and out["off_locked"]["hint"] == []   # off waits for no click
+    assert labels["chime"] == labels["chime_locked"] == "Alerts: chime" and out["chime"]["off"] is False
+    assert out["chime"]["hint"] == [] and out["chime_locked"]["hint"] == ["click the page to enable"]
+    assert labels["custom_ready"] == labels["custom_loading"] == "Alerts: custom file"
+    assert labels["custom_not_served"] == labels["custom_failed"] == "Alerts: custom (unavailable)"
+    for k, v in out.items():
+        assert v["aria"] == v["label"] and v["haspopup"] == "menu", k
+        assert v["title"].startswith("Sound for new move alerts; the choice is kept in this browser. "), k
+        assert "Only an alert the snapshot itself says is under a minute old sounds, once." in v["title"], k
+    assert "Off: no sound; the banner and the title flash still show." in out["off"]["title"]
+    assert "Click the page to enable sound. built-in clip: not loaded yet (loads on your first click)." in out["chime_locked"]["title"]
+    assert "built-in clip: ready; if the browser refuses to play it, a synthesized chime plays instead." in out["chime"]["title"]
+    assert "Click the page" not in out["chime"]["title"]
+    assert "custom sound: ready; if the browser refuses to play it, the built-in clip plays instead." in out["custom_ready"]["title"]
+    assert "custom sound: loading." in out["custom_loading"]["title"]
+    assert "no custom sound: no alert_sound_file set; the built-in clip plays instead." in out["custom_not_served"]["title"]
+    assert "custom sound failed to load; the built-in clip plays instead." in out["custom_failed"]["title"]
+    # the menu: closed by default (no items on the page), three radio items and two previews when open
+    for k in ("off", "chime", "custom_ready", "custom_not_served"):
+        assert out[k]["menu"] is None and out[k]["items"] == [] and out[k]["plays"] == [] and out[k]["expanded"] == "false", k
+    m = out["menu_chime"]
+    assert m["menu"] == "menu" and m["expanded"] == "true"
+    assert [(i["name"], i["role"], i["checked"], i["disabled"]) for i in m["items"]] == [
+        ("Off", "menuitemradio", "false", False), ("Chime", "menuitemradio", "true", False), ("Custom file", "menuitemradio", "false", False)]
+    assert [i["desc"] for i in m["items"]] == ["no sound; the banner and the title flash still show", "the built-in throwback two-note uh-oh clip",
+                                                "the file named in alert_sound_file: not loaded yet"]
+    assert m["items"][0]["title"] == "no sound; the banner and the title flash still show"
+    assert m["items"][1]["title"] == "the built-in throwback two-note uh-oh clip; built-in clip: ready; if the browser refuses to play it, a synthesized chime plays instead"
+    assert m["items"][2]["title"] == "the file named in alert_sound_file; custom sound: not loaded yet (loads on your first click)"
+    assert [(p["label"], p["title"], p["text"], p["disabled"]) for p in m["plays"]] == [("preview Chime", "preview", "play", False),
+                                                                                         ("preview Custom file", "preview", "play", False)]
+    n = out["menu_custom_not_served"]
+    assert [(i["checked"], i["disabled"]) for i in n["items"]] == [("false", False), ("false", False), ("true", True)]
+    assert n["items"][2]["desc"] == "the file named in alert_sound_file: no alert_sound_file set"
+    assert n["items"][2]["title"] == "the file named in alert_sound_file; no custom sound: no alert_sound_file set; the built-in clip plays instead"
+    assert n["items"][1]["title"].endswith("; built-in clip: loading")
+    assert [p["disabled"] for p in n["plays"]] == [False, True]

@@ -390,10 +390,44 @@
 .hd-market::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: 0; height: 2px; border-radius: 1px; background: transparent; }
 .hd-market-on { color: var(--hd-text); }
 .hd-market-on::after { background: var(--hd-grad); }
-.hd-head-right { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 10px; margin-left: auto; padding-bottom: 8px; }
-/* the Sound control: a toggle 24 px tall like the others (nothing changes the header's height); the locked hint beside its buttons */
-.hd-sound .hd-btn-xs { letter-spacing: .04em; }
-.hd-sound-hint { margin-left: 6px; margin-right: 4px; white-space: nowrap; align-self: center; }
+/* the feed row under the market tabs: the data feed's line and its control, the Ask Hermes button at the right */
+.hd-header-feed { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 10px; padding: 6px 14px 8px; }
+/* the bell at the top row's far right (the owner, Dec 2): the alert-sound choice as a quiet chip the height of the tabs'
+   row, its menu anchored under it, right-aligned; the locked hint beside it */
+.hd-bellbox { position: relative; display: flex; align-items: center; gap: 8px; margin-left: auto; align-self: stretch; }
+.hd-bell {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 8px; border-radius: 3px;
+  border: 1px solid var(--hd-line); background: transparent; color: var(--hd-text-2); font: 500 11px/1 var(--hd-mono);
+  white-space: nowrap; cursor: pointer;
+}
+.hd-bell:hover, .hd-bell[aria-expanded="true"] { color: var(--hd-text); background: var(--hd-track); border-color: var(--hd-thumb); }
+.hd-bell-icon { flex: none; width: 14px; height: 14px; stroke-width: 2px; stroke-linecap: round; stroke-linejoin: round; }
+.hd-bell-off .hd-bell-icon { color: var(--hd-muted); }
+.hd-sound-hint { white-space: nowrap; }
+.hd-bell-menu {
+  position: absolute; top: calc(100% + 2px); right: 0; z-index: 5; width: 260px; padding: 4px;
+  background: var(--hd-card); border: 1px solid var(--hd-border); border-radius: var(--hd-radius); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+.hd-bell-row { display: flex; align-items: center; gap: 4px; }
+.hd-bell-item {
+  position: relative; flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 3px;
+  min-height: 32px; padding: 5px 8px 5px 24px; border: 0; border-radius: 4px; background: transparent; color: var(--hd-text-2);
+  font: 600 12px/1.1 var(--hd-sans); text-align: left; cursor: pointer;
+}
+.hd-bell-item:hover:not(:disabled), .hd-bell-item:focus-visible { background: var(--hd-track); color: var(--hd-text); }
+.hd-bell-item:disabled { color: var(--hd-faint); cursor: default; }
+.hd-bell-item::before { content: ""; position: absolute; left: 9px; top: 13px; width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--hd-muted); }
+.hd-bell-item[aria-checked="true"] { color: var(--hd-text); }
+.hd-bell-item[aria-checked="true"]::before { background: var(--hd-bid); border-color: var(--hd-bid); }
+.hd-bell-desc { font: 400 10.5px/1.25 var(--hd-sans); color: var(--hd-muted); }
+.hd-bell-item:disabled .hd-bell-desc { color: var(--hd-dim); }
+.hd-bell-play {
+  flex: none; min-height: 22px; padding: 0 7px; border-radius: 3px; border: 1px solid var(--hd-line); background: transparent;
+  color: var(--hd-muted); font: 500 11px/1 var(--hd-mono); cursor: pointer;
+}
+.hd-bell-play:hover:not(:disabled) { color: var(--hd-text); background: var(--hd-track); }
+.hd-bell-play:disabled { color: var(--hd-dim); cursor: default; }
+@media (max-width: 1000px) { .hd-bell-label { display: none; } .hd-bell { padding: 0 6px; } }
 .hd-collector { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 10px; font-size: 11.5px; color: var(--hd-text-2); max-width: 100%; }
 .hd-collector-line { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
 .hd-collector-err { color: #FFB3B6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 360px; }
@@ -766,7 +800,7 @@
   .hd-root { padding: 8px 6px 20px; }
   .hd-badges { max-width: 100%; justify-content: flex-start; }
   .hd-card-head { flex-wrap: wrap; }
-  .hd-head-right { margin-left: 0; justify-content: flex-start; }
+  .hd-header-feed { justify-content: flex-start; }
 }
 
 /* Flow Deck: confirmed, now and pending on separate lines (the confirmed label never describes other numbers) */

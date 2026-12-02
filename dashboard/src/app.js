@@ -695,16 +695,22 @@
   }
   // </pure:playAlertSound>
 
-  // The header's Sound control: off (the default), the built-in clip, or the file named in alert_sound_file. The
-  // choice is this browser's (keptSound); the hint says when the page has yet to be clicked, since browsers let a
-  // page play sound only after a user gesture; the CHIME and CUSTOM buttons' titles say their clip's state and what
-  // plays instead.
-  function SoundControl(props) {
-    const SOUND_TITLE = "Sound for new move alerts: off, the built-in throwback two-note uh-oh clip, or the file named in alert_sound_file. " +
-      "Browsers let a page play sound only after you click on it or press a key, so picking a sound here also plays a short preview. " +
+  // The header's bell (the owner, Dec 2): the alert-sound choice as one small control at the top row's far right, its
+  // label reading the current choice (off, the built-in clip, or the file named in alert_sound_file), and under it a
+  // menu of the three with a preview beside each sound. The choice is this browser's (keptSound). Browsers let a page
+  // play sound only after a user gesture: the click that opens the menu is that gesture, and a pick or a preview plays
+  // inside its own click. The hint beside the bell says when the page has yet to be clicked; the menu items' titles say
+  // their clip's state and what plays instead. The document listeners (Escape, a click outside) live only while the
+  // menu is open, added on open and removed on close like the tab's gesture listener.
+  function BellControl(props) {
+    const RULE = "Sound for new move alerts; the choice is kept in this browser.";
+    const NOTES = "Browsers let a page play sound only after you click on it or press a key, so picking a sound also plays a short preview. " +
       "The (!) title prefix of a new alert stops as soon as this window is focused. " +
       "A tab in the background does not poll, so it sounds and flashes only while it is on screen (a visible but unfocused window counts); " +
       "alerts raised meanwhile appear in the banner when it comes back, without a sound. Only an alert the snapshot itself says is under a minute old sounds, once.";
+    const ITEMS = [["off", "Off", "no sound; the banner and the title flash still show"],
+      ["chime", "Chime", "the built-in throwback two-note uh-oh clip"],
+      ["custom", "Custom file", "the file named in alert_sound_file"]];
     const mode = props.mode;
     const locked = mode !== "off" && !props.unlocked;
     const builtinTitle = !props.builtinOk ? "built-in clip unavailable: " + (props.builtinReason || "no reason given") + "; a synthesized chime plays instead"
@@ -717,14 +723,75 @@
         : (props.clipState === "ready" ? "custom sound: ready; if the browser refuses to play it, the built-in clip plays instead"
           : (props.clipState === "failed" ? "custom sound failed to load; the built-in clip plays instead"
             : "custom sound: not loaded yet (loads on your first click)")));
-    return h("div", { className: "hd-toggle hd-sound", role: "group", "aria-label": "Alert sound", title: SOUND_TITLE },
-      [["off", "SOUND OFF"], ["chime", "CHIME"], ["custom", "CUSTOM"]].map(function (x) {
-        const on = mode === x[0];
-        const title = on && locked ? "click the page to enable" : (x[0] === "custom" ? customTitle : (x[0] === "chime" ? builtinTitle : undefined));
-        return h("button", { key: x[0], type: "button", className: cx("hd-btn hd-btn-xs", on && "hd-btn-on"), "aria-pressed": on ? "true" : "false",
-          disabled: x[0] === "custom" && !props.customOk, title: title, onClick: function () { props.onPick(x[0]); } }, x[1]);
-      }),
-      locked ? h("span", { className: "hd-dim hd-small hd-sound-hint" }, "click the page to enable") : null);
+    // the custom item's one-line state: the reason while the file isn't served, else the load's state
+    const customState = !props.customOk ? (props.customReason || "not served")
+      : (props.clipState === "loading" ? "loading" : (props.clipState === "ready" ? "ready" : (props.clipState === "failed" ? "failed to load" : "not loaded yet")));
+    // the file isn't served, or its load failed: the built-in clip plays instead, and the label says so
+    const customDown = !props.customOk || props.clipState === "failed";
+    const label = mode === "custom" ? (customDown ? "Alerts: custom (unavailable)" : "Alerts: custom file") : (mode === "chime" ? "Alerts: chime" : "Alerts: off");
+    const detail = mode === "off" ? "Off: " + ITEMS[0][2] + "." : (mode === "chime" ? builtinTitle + "." : customTitle + ".");
+    const title = RULE + " " + (locked ? "Click the page to enable sound. " : "") + detail + " " + NOTES;
+    const [open, setOpen] = useState(false);
+    const boxRef = useRef(null);
+    const bellRef = useRef(null);
+    function items() { return boxRef.current ? Array.prototype.slice.call(boxRef.current.querySelectorAll('[role="menuitemradio"]')) : []; }
+    function close(refocus) {
+      setOpen(false);
+      if (refocus && bellRef.current) bellRef.current.focus();
+    }
+    useEffect(function () {
+      if (!open) return undefined;
+      function onKey(e) { if (e.key === "Escape") { e.preventDefault(); close(true); } }
+      function onDown(e) { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false); }
+      document.addEventListener("keydown", onKey);
+      document.addEventListener("mousedown", onDown);
+      const list = items();
+      const checked = list.filter(function (el) { return el.getAttribute("aria-checked") === "true"; })[0] || list[0];
+      if (checked) checked.focus();
+      return function () {
+        document.removeEventListener("keydown", onKey);
+        document.removeEventListener("mousedown", onDown);
+      };
+    }, [open]);
+    // Up/Down (and Home/End) move between the items; Enter or Space on an item is its click, which picks
+    function onMenuKey(e) {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+      const list = items();
+      if (!list.length) return;
+      e.preventDefault();
+      let i = list.indexOf(document.activeElement);
+      if (e.key === "Home") i = 0;
+      else if (e.key === "End") i = list.length - 1;
+      else if (e.key === "ArrowDown") i = i < 0 ? 0 : (i + 1) % list.length;
+      else i = i <= 0 ? list.length - 1 : i - 1;
+      list[i].focus();
+    }
+    function onBellKey(e) { if (e.key === "ArrowDown" && !open) { e.preventDefault(); setOpen(true); } }
+    // focus leaving the control (Tab) closes the menu; a click outside is the document listener's
+    function onBlur(e) { if (open && e.relatedTarget && boxRef.current && !boxRef.current.contains(e.relatedTarget)) setOpen(false); }
+    return h("div", { className: "hd-bellbox", ref: boxRef, onBlur: onBlur },
+      locked ? h("span", { className: "hd-dim hd-small hd-sound-hint" }, "click the page to enable") : null,
+      h("button", { type: "button", className: cx("hd-bell", mode === "off" && "hd-bell-off"), ref: bellRef, title: title, "aria-label": label,
+        "aria-haspopup": "menu", "aria-expanded": open ? "true" : "false", onClick: function () { setOpen(!open); }, onKeyDown: onBellKey },
+        h("svg", { width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", className: "hd-bell-icon", "aria-hidden": "true" },
+          h("path", { d: "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" }),
+          h("path", { d: "M13.73 21a2 2 0 0 1-3.46 0" }),
+          mode === "off" ? h("path", { d: "M4 4l16 16" }) : null),
+        h("span", { className: "hd-bell-label" }, label)),
+      open ? h("div", { className: "hd-bell-menu", role: "menu", "aria-label": "Alert sound", onKeyDown: onMenuKey },
+        ITEMS.map(function (x) {
+          const checked = mode === x[0];
+          const isCustom = x[0] === "custom";
+          const stateTitle = isCustom ? customTitle : (x[0] === "chime" ? builtinTitle : null);
+          return h("div", { key: x[0], className: "hd-bell-row", role: "none" },
+            h("button", { type: "button", role: "menuitemradio", "aria-checked": checked ? "true" : "false", className: "hd-bell-item",
+              disabled: isCustom && !props.customOk, title: x[2] + (stateTitle ? "; " + stateTitle : ""),
+              onClick: function () { props.onPick(x[0]); close(true); } },
+              h("span", { className: "hd-bell-name" }, x[1]),
+              h("span", { className: "hd-bell-desc" }, isCustom ? x[2] + ": " + customState : x[2])),
+            x[0] === "off" ? null : h("button", { type: "button", className: "hd-bell-play", title: "preview", "aria-label": "preview " + x[1],
+              disabled: isCustom && !props.customOk, onClick: function () { props.onPreview(x[0]); } }, "play"));
+        })) : null);
   }
 
   function Header(props) {
@@ -735,6 +802,7 @@
     const collector = props.noSnap ? g(props.noSnap, "runtime", "collector") : (g(props.gap, "runtime", "collector") || g(r, "collector"));
     const shown = m ? m.market : null;
     return h("header", { className: "hd-card hd-header" },
+      // the top row: the title, the Desk/Node switch, the market tabs and, at the far right, the bell (the owner, Dec 2)
       h("div", { className: "hd-header-top" },
         h("div", { className: "hd-brand" },
           h("svg", { width: 24, height: 24, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", className: "hd-logo", "aria-hidden": "true" },
@@ -756,13 +824,14 @@
               "aria-pressed": pressed ? "true" : "false", onClick: function () { props.onMarket(name, true); }
             }, name);
           }) : h("span", { className: "hd-dim" }, "no markets in the snapshot")),
-        h("div", { className: "hd-head-right" },
-          h(CollectorBox, { collector: collector, busy: props.busy, action: props.action, onControl: props.onControl,
-            mode: r ? r.mode : null, modeTitle: prov.source, aged: props.aged, agedWhy: props.agedWhy }),
-          props.onSound ? h(SoundControl, { mode: props.soundMode, customOk: props.customOk, customReason: props.customReason,
-            clipState: props.clipState, builtinOk: props.builtinOk, builtinReason: props.builtinReason, builtinState: props.builtinState,
-            unlocked: props.soundUnlocked, onPick: props.onSound }) : null,
-          r && shown ? h(AskButton, { question: askQuestion("market", shown, r.snapshot_id) }) : null)),
+        props.onSound ? h(BellControl, { mode: props.soundMode, customOk: props.customOk, customReason: props.customReason,
+          clipState: props.clipState, builtinOk: props.builtinOk, builtinReason: props.builtinReason, builtinState: props.builtinState,
+          unlocked: props.soundUnlocked, onPick: props.onSound, onPreview: props.onSoundPreview }) : null),
+      // the feed row: the data feed's state, its Start or Stop and Restart, and the Ask Hermes button at the right
+      h("div", { className: "hd-header-feed" },
+        h(CollectorBox, { collector: collector, busy: props.busy, action: props.action, onControl: props.onControl,
+          mode: r ? r.mode : null, modeTitle: prov.source, aged: props.aged, agedWhy: props.agedWhy }),
+        r && shown ? h(AskButton, { question: askQuestion("market", shown, r.snapshot_id) }) : null),
       m ? null : h("div", { className: "hd-pad hd-dim" }, "waiting for the first snapshot"));
   }
 
@@ -5908,8 +5977,8 @@
     // alert-sound route, by fetchClip through the SDK's authenticated GET: the bundled clip with builtin=1 in loadBuiltin,
     // the file named in alert_sound_file in loadClip. A play runs playAlertSound's fallback order (the custom clip, the
     // bundled clip, the synthesized chime) in playSound. The guards live in the audio ref (ctx, clip, url, loading and
-    // builtinClip, builtinUrl, builtinLoading), so a click on the Sound control that runs pickSound and then bubbles to
-    // the document's unlock does everything once. These read refs and call stable setters only.
+    // builtinClip, builtinUrl, builtinLoading), so a click in the bell's menu that runs pickSound or previewSound and then
+    // bubbles to the document's unlock does everything once. These read refs and call stable setters only.
     function ensureAudio() {
       const a = audio.current;
       if (!a.ctx) {
@@ -5993,17 +6062,20 @@
       if (!a.builtinUrl) loadBuiltin();
       return playAlertSound(a, kind, playChime);
     }
+    // The gesture's work and one play of a sound, inside a click: the bell menu's play buttons preview a sound without
+    // changing the choice; a pick of a sound ends with the same preview.
+    function previewSound(mode) {
+      ensureAudio();
+      primeClip(); loadBuiltin();
+      if (mode === "custom") loadClip();
+      playSound(mode);   // the preview, inside the click
+    }
     function pickSound(mode) {
       setSoundMode(mode);
       soundRef.current = mode;
       keepSound(mode);
       if (mode === "off") setSoundLocked(false);   // nothing waits for a click any more
-      if (mode !== "off") {
-        ensureAudio();
-        primeClip(); loadBuiltin();
-        if (mode === "custom") loadClip();
-        playSound(mode);   // the preview, inside the click
-      }
+      if (mode !== "off") previewSound(mode);
     }
     function dismissMoves() {
       // every alert the state keeps, not only the three on screen: the banner would otherwise refill from the kept ones
@@ -6203,7 +6275,7 @@
       h(Header, {
         resp: resp, noSnap: noSnap, gap: gap, selected: market, onMarket: chooseMarket, view: view, onView: chooseView,
         busy: busy, action: action, onControl: control, aged: aged, agedWhy: agedWhy, pollNote: pollNote,
-        soundMode: soundMode, onSound: pickSound, customOk: !!(resp && resp.alert_sound && resp.alert_sound.valid),
+        soundMode: soundMode, onSound: pickSound, onSoundPreview: previewSound, customOk: !!(resp && resp.alert_sound && resp.alert_sound.valid),
         customReason: (resp && resp.alert_sound && resp.alert_sound.reason) || "no snapshot yet", clipState: clipState, soundUnlocked: unlocked,
         builtinOk: !!(resp && resp.alert_sound && resp.alert_sound.builtin && resp.alert_sound.builtin.available),
         builtinReason: (resp && resp.alert_sound && resp.alert_sound.builtin && resp.alert_sound.builtin.reason) || "no snapshot yet", builtinState: builtinState
