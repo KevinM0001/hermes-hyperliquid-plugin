@@ -79,7 +79,7 @@ def test_the_readme_keeps_the_rule_13_sentences():
 def test_the_readme_images_are_in_the_tree_at_their_sizes():
     shots = ROOT / "docs" / "screenshots"
     for name, size in (("hero-stop-map.png", (1480, 932)), ("data-flow.png", (1600, 900)), ("card.png", (2400, 1200)),
-                       ("07-stop-clusters.png", (2044, 1058)), ("08-who-is-aggressive.png", (860, 1154)), ("09-order-flow.png", (2000, 362))):
+                       ("07-stop-clusters.png", (2044, 1058)), ("08-who-is-aggressive.png", (860, 1154)), ("09-order-flow.png", (1370, 375))):
         assert _png_size(shots / name) == size, name
     images = re.findall(r"^!\[[^\]]*\]\(([^)\s]+)\)$", README, flags=re.M)
     assert images[:1] == ["docs/screenshots/hero-stop-map.png"] and "docs/screenshots/data-flow.png" in images
