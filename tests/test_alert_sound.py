@@ -255,8 +255,8 @@ def test_snapshot_flag_follows_the_same_checks(files):
 
 # --- the bundled clip -----------------------------------------------------------------------------------------------
 
-SHA = "a3a6545b40b6b57731e136710d1c2ce39e0aeff5f7dd42dfa4ce71b7970e85cf"
-SIZE = 19948
+SHA = "91820b9006a2a6af8e630519d1532f3f7fd2cae2578e8a6bb6813bf3290a0661"
+SIZE = 40616
 R_BUILTIN = "the bundled clip is missing or altered"
 
 
@@ -291,8 +291,8 @@ def test_the_bundled_clip_is_pinned_by_size_and_sha256(builtin_reset):
     assert len(data) == alert_sound.BUILTIN_BYTES == SIZE
     assert hashlib.sha256(data).hexdigest() == alert_sound.BUILTIN_SHA256 == SHA
     assert alert_sound.BUILTIN_MEDIA_TYPE == "audio/wav" and alert_sound.R_BUILTIN == R_BUILTIN
-    with wave.open(str(p)) as w:                               # a real PCM WAV: mono, 16-bit, 22050 Hz, under half a second
-        assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, 22050)
+    with wave.open(str(p)) as w:                               # a real PCM WAV: mono, 16-bit, 44100 Hz, under half a second
+        assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, 44100)
         assert 0.4 < w.getnframes() / w.getframerate() < 0.5
     assert alert_sound.read_builtin() == (data, "audio/wav", None)
     assert alert_sound.read_builtin()[0] is alert_sound.read_builtin()[0]          # kept after the first read

@@ -1,5 +1,5 @@
 """The alert sounds the dashboard tab can play on a new move alert: the optional custom file (setting alert_sound_file)
-and the plugin's bundled clip (BUILTIN_PATH, the built-in throwback two-note uh-oh clip). One hardened open shared by
+and the plugin's bundled clip (BUILTIN_PATH, the built-in two-note uh-oh clip, the plugin's own synthesized sound). One hardened open shared by
 the snapshot's alert_sound flag (check, check_builtin) and the alert-sound route (read, read_builtin), so the flag and
 the route can never disagree. Only a regular file (itself not a symbolic link: O_NOFOLLOW refuses a link as the final
 path component, while links in its parent directories are followed, as macOS's /tmp and /var are) with a supported
@@ -98,8 +98,8 @@ def read(path) -> tuple[bytes | None, str | None, str | None]:
 # The bytes are kept after the first successful read (one tuple, assigned once; a concurrent first read reads twice).
 BUILTIN_PATH = Path(__file__).resolve().parent / "assets" / "alert.wav"
 BUILTIN_MEDIA_TYPE = "audio/wav"
-BUILTIN_SHA256 = "a3a6545b40b6b57731e136710d1c2ce39e0aeff5f7dd42dfa4ce71b7970e85cf"
-BUILTIN_BYTES = 19948
+BUILTIN_SHA256 = "91820b9006a2a6af8e630519d1532f3f7fd2cae2578e8a6bb6813bf3290a0661"
+BUILTIN_BYTES = 40616
 _builtin: tuple[bytes, str] | None = None
 
 

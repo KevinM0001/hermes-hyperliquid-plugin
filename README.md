@@ -70,7 +70,7 @@ A value is fresh only when its feed is advancing and its source time is recent a
 | `node_alerts` | off | Keep executions flowing in the background, so node alerts run with no panel on screen. |
 | `markets` | BTC, ETH, SOL, HYPE, xyz:SP500, xyz:XYZ100 | Markets to follow, each checked against the venue's metadata. |
 | `move_alert_5m_pct`, `move_alert_1h_pct`, `move_alert_cooldown_s` | per market; 30 min | Move alert thresholds in percent (0 is off) and the cooldown per market, window and direction. |
-| `alert_sound_file` | none | Your own sound for move alerts instead of the built-in sound, a bundled throwback two-note uh-oh clip; the bell at the top right of the tab picks off, chime or your file. |
+| `alert_sound_file` | none | Your own sound for move alerts instead of the built-in sound, a bundled two-note uh-oh clip of the plugin's own; the bell at the top right of the tab picks off, chime or your file. |
 | `clock_error_bound_ms` | from the OS | The clock error bound for freshness: the kernel's on NTP-synchronized Linux, else assumed and said so (macOS 250 ms, WSL 500 ms, other unsynchronized Linux 1000 ms); set it on a Mac without network time. |
 
 In `config.yaml` under `plugins.entries.hyperliquid-desk.settings`, read at collector start (`/hl restart`); the rest in [docs/REFERENCE.md](docs/REFERENCE.md).
@@ -79,4 +79,4 @@ In `config.yaml` under `plugins.entries.hyperliquid-desk.settings`, read at coll
 
 - [docs/REFERENCE.md](docs/REFERENCE.md): every rule in full, the complete disclosure table, every setting and tool, development. [docs/SNAPSHOT.md](docs/SNAPSHOT.md): the snapshot contract. [docs/ENDPOINTS.md](docs/ENDPOINTS.md): every endpoint called. `schema/metrics.v1.json` (v1.6.0): every metric's formula, units, window and threshold.
 - [skills/hyperliquid-commentary/SKILL.md](skills/hyperliquid-commentary/SKILL.md): how the agent answers from the tools.
-- License: MIT (`LICENSE`); Lightweight Charts keeps its Apache-2.0 license and the alert clip its own terms ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+- License: MIT (`LICENSE`), the bundled alert clip included; Lightweight Charts keeps its Apache-2.0 license ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).

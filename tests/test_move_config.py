@@ -92,7 +92,7 @@ def test_manifest_entries():
     s = schema.load()["alerts"]["move"]["threshold"]
     assert json.loads(_manifest_block(text, "move_alert_5m_pct")["default"]) == s["pct_by_market_5m"]
     assert json.loads(_manifest_block(text, "move_alert_1h_pct")["default"]) == s["pct_by_market_1h"]
-    assert "throwback two-note uh-oh clip" in _manifest_block(text, "alert_sound_file")["description"]
+    assert "built-in two-note uh-oh clip" in _manifest_block(text, "alert_sound_file")["description"]
     assert "uh-oh chime" not in _manifest_block(text, "alert_sound_file")["description"]
     assert "0 turns the 5-minute rule off" in _manifest_block(text, "move_alert_5m_pct")["description"]
     assert "0 to 100" in _manifest_block(text, "move_alert_5m_pct")["description"]
