@@ -4,7 +4,7 @@ Where the stops are and who is behind the flow: a live Hyperliquid desk inside H
 
 ![Stop and liquidity map](docs/screenshots/hero-stop-map.png)
 
-- **Stop liquidity levels from a node's live book.** The public API gives at most 20 aggregated levels per side and no waiting orders. The node panels show the whole book and the waiting stop and take-profit orders in 0.5% bands out to 10%, each beside the liquidity its orders would consume once they fire. These are resting orders the engine holds, not liquidation levels, and a band's size is a lower bound where its orders carry none.
+- **Stop liquidity levels from a node's live book.** The public API's book gives at most 20 aggregated levels per side and none of the waiting trigger orders. The node panels show the whole book and the waiting stop and take-profit orders in 0.5% bands out to 10%, each beside the liquidity its orders would consume once they fire. These are resting orders the engine holds, not liquidation levels, and a band's size is a lower bound where its orders carry none.
 - **Detailed order flow.** Every public trade with the wallets behind it; from the node, each fill by its effect on the taker's position (new long, cover, new short, exit, flip).
 - **Honest freshness labels.** Every number carries its source, snapshot ID and freshness; a delayed value stays shown with its label, a stale one is withheld with the reason, never shown as zero. Nothing here trades or signs.
 
