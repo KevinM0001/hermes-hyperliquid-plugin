@@ -78,7 +78,7 @@ def test_the_readme_keeps_the_rule_13_sentences():
 
 def test_the_readme_images_are_in_the_tree_at_their_sizes():
     shots = ROOT / "docs" / "screenshots"
-    for name, size in (("hero-stop-map.png", (1480, 932)), ("data-flow.png", (3200, 1800)), ("card.png", (2400, 1200)),
+    for name, size in (("hero-stop-map.png", (1480, 932)), ("data-flow.png", (2200, 1560)), ("card.png", (2400, 1200)),
                        ("07-stop-clusters.png", (2044, 1058)), ("08-who-is-aggressive.png", (860, 1154)), ("09-order-flow.png", (1370, 375)),
                        ("06-ask-hermes.png", (1378, 880))):
         assert _png_size(shots / name) == size, name
