@@ -281,7 +281,7 @@
       "side_convention": "bids best first, asks best first",
       "window": "latest poll of that aggregated book (about every 5 s; the full-precision ladder updates on each push)",
       "reset_rule": "replaced by every poll",
-      "completeness_rule": "a book that isn't fresh at build time, or has lapsed by the time it is served or shown, is withheld whole as {reason}: never a stale grouped ladder; a side with a malformed level has its largest withheld with the reason (book.largest_level); a grouping's price step is for display only, read from consecutive returned levels, not a documented bucket width"
+      "completeness_rule": "a grouped ladder whose book has stopped progressing (stale, at build time or by the time it is served or shown) is withheld whole as {reason}, never a stale grouped ladder, while one whose book is delayed or clock-unverified keeps its rows and carries the book's status beside them (freshness); a side with a malformed level has its largest withheld with the reason (book.largest_level); a grouping's price step is for display only, read from consecutive returned levels, not a documented bucket width"
     },
     "book.depth_band": {
       "source": "handoff; decision 10",

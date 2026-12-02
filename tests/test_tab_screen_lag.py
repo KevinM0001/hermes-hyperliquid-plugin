@@ -237,7 +237,7 @@ def test_t2_a_field_shown_delayed_or_unverified_at_build_is_withheld_once_its_pr
     bf = dict(BOOK_FAST, status="delayed", values="shown", reason="source time is 31.0 s old (limit 5 s, clock bound 0.050 s): the feed is advancing but behind")
     tr = dict(TRADES, status="delayed", values="shown", reason="source time is 70.0 s old (limit 65 s, clock bound 0.050 s): the feed is advancing but behind")
     sf4 = {"field": "nSigFigs=4", "status": "unverified", "values": "shown", "progress_age_s": 1.0, "max_age_s": 15.0, "source_age_s": 19.99,
-           "source_max_age_s": 20.0, "clock_bound_s": 0.05, "reason": "source age 19.99 s is within the clock bound (0.050 s) of its 20 s limit"}
+           "source_max_age_s": 20.0, "clock_bound_s": 0.05, "reason": "source age 19.99 s is within the clock bound (0.050 s) of its 20.0 s limit"}
     labelled = [{"field": f["field"], "status": f["status"], "reason": f["reason"]} for f in (bf, tr, sf4)]
     bf_watch = dict(WATCH, price_from="book_fast", price_status="delayed", price_status_reason=bf["reason"])
     m0 = dict(_public_market(), freshness={"trades": tr, "book_fast": bf, "book_sf4": sf4}, labelled=labelled, unavailable=[],
@@ -338,7 +338,7 @@ def test_t2_a_source_age_within_the_clock_bound_of_its_limit_reads_unverified_on
     payload = {"served": {"latest": True, "age_s": 0.0}, "market": m0,
                "deck": {"HYPE": {"trades_freshness": dict(tr), "card": dict(CARD, market="HYPE"), "watch": dict(WATCH)}}}
     assert _age_shown(payload, 31.0)["market"]["freshness"]["trades"]["status"] == "fresh"       # 34.5 + 0.5 = 35.0: at the limit, not past it
-    for age, status, head in ((31.5, "unverified", "source age 35.0 s is within the clock bound (0.500 s) of its 35 s limit"),
+    for age, status, head in ((31.5, "unverified", "source age 35.0 s is within the clock bound (0.500 s) of its 35.0 s limit"),
                               (32.1, "delayed", "source time 35.6 s old (max 35 s with a 0.5 s clock bound)")):
         when = "no new snapshot for 32 s"
         out = _age_shown(payload, age)
@@ -414,7 +414,7 @@ def test_t6_the_updated_blocks_pin_their_constants_and_words():
     # the source-time rule is the build's (a review of Dec 1): past the limit by more than the bound delayed, within the
     # bound of it unverified; only stale withholds, and a withheld block says values withheld, feed_advancing false
     assert 'if (est - b > f.source_max_age_s) {' in age and 'if (est + b > f.source_max_age_s) {' in age
-    assert '" s) of its " + f.source_max_age_s + " s limit"' in age
+    assert '" s) of its " + f.source_max_age_s.toFixed(1) + " s limit"' in age
     assert 'values: l[0] === "stale" ? "withheld" : "shown"' in age and 'if (l[0] === "stale") o.feed_advancing = false;' in age
     assert '(l[0] === "stale" ? withholds : relabels)[k]' in age and '=== "delayed" ? relabels' not in age
     assert 'if (lapsed) { fr2.ctx.values = "withheld"; fr2.ctx.feed_advancing = false; }' in age

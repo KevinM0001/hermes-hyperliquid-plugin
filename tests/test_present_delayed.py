@@ -640,7 +640,7 @@ def test_a_serving_time_lapse_on_the_source_time_is_labelled_as_the_build_labels
     assert aged["flow"]["values"]["volume"]["value"] == 1.0
     est = f"{30 + age_s:.1f}"
     if now["status"] == "unverified":
-        assert f["reason"] == f"source age {est} s is within the clock bound (0.500 s) of its 35 s limit, " + SERVED
+        assert f["reason"] == f"source age {est} s is within the clock bound (0.500 s) of its 35.0 s limit, " + SERVED
         assert now["reason"].startswith(f"source age {est} s is within the clock bound (0.500 s) of its 35")
         assert [l["field"] for l in aged["labelled"]] == ["trades"]
     elif now["status"] == "delayed":
@@ -818,6 +818,9 @@ def test_the_schema_and_docs_say_so():
     assert "the delay bar says when the snapshot is past 5 s" not in readme and "five seconds" not in readme and "as for node results" not in readme
     assert "once the snapshot has been on screen past the tab's 30 s allowance (below), values that lapse to stale turn unavailable in place" in readme
     assert "whose book isn't fresh is withheld whole" not in readme
+    lad = s["metrics"]["book.grouped_ladder"]["completeness_rule"]
+    assert "a book that isn't fresh at build time" not in lad
+    assert "whose book has stopped progressing (stale" in lad and "keeps its rows and carries the book's status beside them" in lad
     assert ("a grouped ladder whose book has stopped progressing (stale) is withheld whole, with the reason, while one whose book is delayed "
             "or clock-unverified keeps its rows and carries the book's status beside them (`freshness`)") in readme
     assert "relabelled, \"delayed\" past the limit by more than the clock bound, \"unverified\" within the bound of it" in readme

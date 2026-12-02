@@ -21938,7 +21938,7 @@
         return ["delayed", "source time " + est.toFixed(1) + " s old (max " + f.source_max_age_s + " s with a " + b + " s clock bound)"];
       }
       if (est + b > f.source_max_age_s) {
-        return ["unverified", "source age " + est.toFixed(1) + " s is within the clock bound (" + b.toFixed(3) + " s) of its " + f.source_max_age_s + " s limit"];
+        return ["unverified", "source age " + est.toFixed(1) + " s is within the clock bound (" + b.toFixed(3) + " s) of its " + f.source_max_age_s.toFixed(1) + " s limit"];
       }
       return null;
     }

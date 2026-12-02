@@ -243,8 +243,8 @@ class MarketState:
                   if r_full or full is None else bk.ladder_rows(full["bids"], full["asks"], full.get("problems")) | {"book_time_ms": full["time_ms"]})
         # The venue's coarser books as grouped ladders (the tab's grouping dropdown): rows by the same code as the
         # ladder's, levels as the venue aggregated them (its bucket alignment isn't documented, so nothing is
-        # re-bucketed here). A book that isn't fresh is withheld whole with the reason, as at serving time
-        # (serving_public.age_market): never a stale grouped ladder.
+        # re-bucketed here). A book whose values are withheld (stale) is withheld whole with the reason, as at serving
+        # time (serving_public.age_market); a delayed or clock-unverified book keeps its rows with its status.
         ladders = {}
         for key, label, nsf in GROUPED_BOOKS:
             b = self.books.get(key)

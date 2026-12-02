@@ -67,7 +67,7 @@ def lapse(f: dict | None, age_s: float) -> tuple[str, str] | None:
     if est - bound > smx:
         return "delayed", f"source time {est:.1f} s old (max {smx:g} s with a {bound:g} s clock bound)"
     if est + bound > smx:
-        return "unverified", f"source age {est:.1f} s is within the clock bound ({bound:.3f} s) of its {smx:g} s limit"
+        return "unverified", f"source age {est:.1f} s is within the clock bound ({bound:.3f} s) of its {float(smx):.1f} s limit"
     return None
 
 
