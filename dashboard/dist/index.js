@@ -21075,9 +21075,13 @@
 
   function MoveRuleLine(props) {
     // The move rule per market on one line: the ONLY reader of deck[n].move values in the tab (the Python side withholds
-    // them under the trades reason at build and at serve; here the trades status is checked first, before any value is
-    // read, so a lapse on screen withholds them too). When deck[n].move is absent (an older plugin build) nothing is
-    // rendered. The alert reports the move when it fired; this line is the current move.
+    // them under the trades reason at build and at serve; here the trades freshness is checked first, before any value
+    // is read, so a lapse on screen withholds them too). The measurement is shown while the trades feed advances (the
+    // block's values "shown": fresh, delayed or clock-unverified, the owner's rule of Nov 24; an older block without the
+    // key is read by its status, as ageShown reads one), with the status beside it in the quiet late tone when it isn't
+    // fresh and the reason in the hover; it is withheld with the reason otherwise (stale, a quiet feed, warming up,
+    // disconnected, stopped), as the build and the serving gate withhold it. When deck[n].move is absent (an older
+    // plugin build) nothing is rendered. The alert reports the move when it fired; this line is the current move.
     const names = props.names;
     const deck = props.deck;
     const have = names.filter(function (n) { return !!(deck[n] && deck[n].move && deck[n].move.windows); });
@@ -21088,8 +21092,9 @@
       have.map(function (n, i) {
         const mv = deck[n].move;
         const tf = deck[n].trades_freshness;
-        const fresh = g(tf, "status") === "fresh";
-        const withheld = tf ? tf.field + " " + tf.status + ": " + tf.reason : "trades freshness not in snapshot";
+        const shown = !!tf && (tf.values === undefined ? tf.status === "fresh" : tf.values === "shown");
+        const why = tf ? tf.field + " " + tf.status + ": " + tf.reason : "trades freshness not in snapshot";
+        const late = shown && tf.status !== "fresh" ? h("span", { className: "hd-late", title: why }, " " + tf.status) : null;
         const title = n + ": " + (mv.rule || "(rule not in snapshot)") + "\n" + WIN.map(function (x) {
           const w = g(mv, "windows", x[0]) || {};
           return x[1] + ": " + (w.complete === true ? "complete" : "incomplete") + ", " + (isNum(w.buckets_covered) ? intf(w.buckets_covered) : "?") +
@@ -21101,9 +21106,9 @@
               const w = g(mv, "windows", x[0]);
               if (!w) return null;
               let figure;
-              if (!fresh) figure = h(Unavailable, { reason: withheld, compact: true });
+              if (!shown) figure = h(Unavailable, { reason: why, compact: true });
               else if (w.enabled === false) figure = "off";
-              else figure = h(Fragment, null, h(V, { m: w.move_pct, fmt: function (v) { return (v > 0 ? "+" : "") + num(v, 2, 2) + "%"; }, compact: true }), " of " + w.threshold_pct + "%");
+              else figure = h(Fragment, null, h(V, { m: w.move_pct, fmt: function (v) { return (v > 0 ? "+" : "") + num(v, 2, 2) + "%"; }, compact: true }), " of " + w.threshold_pct + "%", late);
               const cu = g(w, "cooldown_remaining_s", "up"), cd = g(w, "cooldown_remaining_s", "down");
               return h(Fragment, { key: x[0] }, " " + x[1] + " ", figure,
                 (isNum(cu) && cu > 0 ? " (cooldown up " + dur(cu * 1000) + ")" : "") + (isNum(cd) && cd > 0 ? " (cooldown down " + dur(cd * 1000) + ")" : ""));
@@ -21880,9 +21885,10 @@
   // <pure:ageShown> The snapshot on screen, aged to `ageS` seconds after it was built (a review, B2): the same rules
   // the backend applies when it serves a latest snapshot (hl_desk/serving_public.py for public fields,
   // hl_desk/node/serving.py for node results). Past the screen's allowance a public field fresh at build time that has
-  // lapsed reads stale (no progress: every value built on it is withheld with the reason, in the shape the build uses)
-  // or delayed (old source time: relabelled, its values kept and the field listed in labelled; the owner's rule of
-  // Nov 24); every node family that isn't REPLAY or INVALID, the delay block and the node connection carry
+  // lapsed reads stale (no progress: every value built on it is withheld with the reason, in the shape the build uses,
+  // its block marked values withheld and feed_advancing false), delayed (source time past the limit by more than the
+  // clock bound) or unverified (source age within the bound of the limit), the last two relabelled, their values kept
+  // and the field listed in labelled (the owner's rule of Nov 24); every node family that isn't REPLAY or INVALID, the delay block and the node connection carry
   // screen_lag_ms and read "no new snapshot for N s" with their ages advanced and the state re-judged by the limits,
   // nothing withheld; a catching-up claim is dropped once its served hold has run out. No diagnosis here (a pure
   // function of the age can't know whether the tab was hidden): the renderer adds what the lag means. The page keeps
@@ -21913,8 +21919,10 @@
     };
     // A lapse on screen, as hl_desk/serving_public.lapse judges one at serving: any field whose values are shown (values
     // "shown"; on an older snapshot without the key, a fresh one) lapses to stale once its progress age passes its max age;
-    // a field fresh at build lapses to delayed once its source age passes its source max age with the clock bound. A field
-    // shown delayed or unverified at build is never re-judged on its source time: its label already says so.
+    // a field fresh at build is re-judged on its source time by the build's own rule (hl_desk/freshness.py): a source age
+    // past its source max age by more than the clock bound reads delayed, one within the bound of the limit reads
+    // unverified, the values shown under either label. A field shown delayed or unverified at build is never re-judged on
+    // its source time: its label already says so.
     function lapse(f) {
       if (!f || !screenLag) return null;
       const shown = f.values === undefined ? f.status === "fresh" : f.values === "shown";
@@ -21923,16 +21931,22 @@
         return ["stale", "no progress for " + (f.progress_age_s + ageS).toFixed(1) + " s (max " + f.max_age_s + " s)"];
       }
       if (f.status !== "fresh") return null;
+      if (!NUM(f.source_age_s) || !NUM(f.source_max_age_s)) return null;
       const b = NUM(f.clock_bound_s) ? f.clock_bound_s : 0;
-      if (NUM(f.source_age_s) && NUM(f.source_max_age_s) && f.source_age_s + ageS + b > f.source_max_age_s) {
-        return ["delayed", "source time " + (f.source_age_s + ageS).toFixed(1) + " s old (max " + f.source_max_age_s +
-          " s with a " + b + " s clock bound)"];
+      const est = f.source_age_s + ageS;
+      if (est - b > f.source_max_age_s) {
+        return ["delayed", "source time " + est.toFixed(1) + " s old (max " + f.source_max_age_s + " s with a " + b + " s clock bound)"];
+      }
+      if (est + b > f.source_max_age_s) {
+        return ["unverified", "source age " + est.toFixed(1) + " s is within the clock bound (" + b.toFixed(3) + " s) of its " + f.source_max_age_s + " s limit"];
       }
       return null;
     }
     function agedFresh(f, l) {
+      // a withheld field (stale) says its feed is no longer advancing; a relabelled one (delayed, unverified) keeps the flag
       const o = Object.assign({}, f, { status: l[0], reason: l[1] + "; " + when, aged_by_s: Math.round(ageS * 1000) / 1000,
-        values: l[0] === "delayed" ? "shown" : "withheld" });
+        values: l[0] === "stale" ? "withheld" : "shown" });
+      if (l[0] === "stale") o.feed_advancing = false;
       ["progress_age_s", "source_age_s", "last_message_age_s"].forEach(function (a) {
         if (NUM(f[a])) o[a] = Math.round((f[a] + ageS) * 1000) / 1000;
       });
@@ -22078,14 +22092,14 @@
     function ageMarket(ms) {
       const fr0 = ms.freshness || {};
       const withholds = {};      // a lapse to stale: the field's values are withheld with the reason, as the build does
-      const relabels = {};       // a lapse to delayed: the values stay, labelled (the owner's rule of Nov 24)
+      const relabels = {};       // a lapse to delayed or unverified: the values stay, labelled (the owner's rule of Nov 24)
       const fr = Object.assign({}, fr0);
       Object.keys(fr0).forEach(function (k) {
         if (k === "ctx") return;         // the context (values shown marked unverified) has its own rule: ageContext
         const l = lapse(fr0[k]);
         if (!l) return;
         fr[k] = agedFresh(fr0[k], l);
-        (l[0] === "delayed" ? relabels : withholds)[k] = fr[k].field + " " + fr[k].status + ": " + fr[k].reason;
+        (l[0] === "stale" ? withholds : relabels)[k] = fr[k].field + " " + fr[k].status + ": " + fr[k].reason;
       });
       Object.keys(fr0).forEach(function (k) {         // every status shows its ages as of now
         if (fr0[k] && !withholds[k] && !relabels[k]) {
@@ -22133,7 +22147,7 @@
         book.depth = depth;
       }
       // Grouped ladders (schema 1.3.0, book.ladders): a lapsed book's entry is withheld whole, as serving_public._age_ladders
-      // does; a kept entry (a book relabelled delayed among them) carries the aged freshness block.
+      // does; a kept entry (a book relabelled delayed or unverified among them) carries the aged freshness block.
       if (book.ladders) {
         const lads = Object.assign({}, book.ladders);
         Object.keys(lads).forEach(function (label) {
@@ -22260,6 +22274,8 @@
       const fr2 = Object.assign({}, ms.freshness);
       fr2.ctx = Object.assign({}, f, { reason: lapsed ? gone : "activeAssetCtx carries no source timestamp; a changed value was received " +
         (NUM(prog) ? prog.toFixed(1) : "?") + " s ago" });
+      // withheld values: the block says so too (values withheld, no progress within the max age), as serving_public marks it
+      if (lapsed) { fr2.ctx.values = "withheld"; fr2.ctx.feed_advancing = false; }
       const out2 = Object.assign({}, ms, { context: ctx, freshness: fr2 });
       if (Array.isArray(ms.unavailable)) {
         out2.unavailable = ms.unavailable.map(function (u) {
@@ -22314,8 +22330,8 @@
           });
           x = Object.assign({}, x, { trades_freshness: tf });
         }
-        // A lapse to stale withholds the card (the build's shape) and the watch's flow parts; a lapse to delayed
-        // relabels: the card stays whole and the watch's price carries the status (the owner's rule of Nov 24).
+        // A lapse to stale withholds the card (the build's shape) and the watch's flow parts; a lapse to delayed or
+        // unverified relabels: the card stays whole and the watch's price carries the status (the owner's rule of Nov 24).
         let tr = null, trl = null;
         if (l) {
           const tf = agedFresh(x.trades_freshness, l);

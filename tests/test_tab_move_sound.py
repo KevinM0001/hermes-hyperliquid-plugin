@@ -264,16 +264,109 @@ def test_the_alerts_card_names_move_alerts_in_src_and_dist():
     assert '"regime changes, bursts and move alerts, newest first; then the public tape"' in inner
 
 
+# The move rule row's gate (a review of Dec 1): the measurement is shown while the trades block's values are shown (fresh,
+# delayed or clock-unverified, the owner's rule of Nov 24), an older block without the key read by its status as ageShown
+# reads one; the status stands beside a shown measurement in the late tone when it isn't fresh, with the reason in the hover.
+MOVE_GATE = 'const shown = !!tf && (tf.values === undefined ? tf.status === "fresh" : tf.values === "shown");'
+MOVE_LATE = 'const late = shown && tf.status !== "fresh" ? h("span", { className: "hd-late", title: why }, " " + tf.status) : null;'
+
+
 def test_move_rule_line_is_the_only_reader_of_the_move_block_and_checks_trades_first():
     rule = _component("MoveRuleLine")
     all_refs, rule_refs = re.findall(r"\.move\b", APP), re.findall(r"\.move\b", rule)
     assert len(all_refs) == len(rule_refs) > 0
-    assert rule.index('g(tf, "status") === "fresh"') < rule.index("w.move_pct")
+    # the gate is decided before any value is read; the fresh-only gate of 1.0.0 is gone
+    assert rule.index(MOVE_GATE) < rule.index("w.move_pct")
+    assert 'g(tf, "status") === "fresh"' not in rule and "const fresh" not in rule
     assert 'tf.field + " " + tf.status + ": " + tf.reason' in rule
-    assert '"off"' in rule and '" of " + w.threshold_pct + "%"' in rule
+    assert 'if (!shown) figure = h(Unavailable, { reason: why, compact: true });' in rule
+    assert MOVE_LATE in rule and rule.count("hd-late") == 1
+    assert '"off"' in rule and '" of " + w.threshold_pct + "%", late)' in rule
     assert '" (cooldown up " + dur(cu * 1000) + ")"' in rule and '" (cooldown down " + dur(cd * 1000) + ")"' in rule
     assert "the alert reports the move when it fired; this line is the current move" in rule
     assert "if (!have.length) return null;" in rule
+    assert MOVE_GATE in DIST and MOVE_LATE in DIST
+
+
+def _run_rule(cases: dict) -> dict:
+    """The MoveRuleLine component under node with stand-ins for the tab's element factory and helpers: h builds a plain
+    tree, V and Unavailable are named markers, g/isNum/num/intf/dur have the helpers' shapes. Each case is a deck with one
+    market; the result lists what the row rendered: each V node's measurement (v), each Unavailable node's reason (na),
+    each late label's word and hover (late), and the flattened text; null when the row rendered nothing."""
+    rule = _component("MoveRuleLine")
+    script = ("function h(type, props) { const kids = Array.prototype.slice.call(arguments, 2); "
+              "return { type: typeof type === 'function' ? type.name : type, props: props || {}, children: kids }; }\n"
+              "const Fragment = 'Fragment';\nfunction V(p) {}\nfunction Unavailable(p) {}\n"
+              "function g(obj) { let o = obj; for (let i = 1; i < arguments.length; i++) { if (o === null || o === undefined) return undefined; o = o[arguments[i]]; } return o; }\n"
+              "function isNum(v) { return typeof v === 'number' && isFinite(v); }\n"
+              "function num(v, a, b) { return Number(v).toFixed(a || 0); }\nfunction intf(v) { return String(v); }\nfunction dur(ms) { return (ms / 1000) + ' s'; }\n"
+              + rule + "\n"
+              "function walk(n, out) {\n"
+              "  if (n === null || n === undefined || n === false) return;\n"
+              "  if (Array.isArray(n)) { n.forEach(function (x) { walk(x, out); }); return; }\n"
+              "  if (typeof n !== 'object') { out.text += String(n); return; }\n"
+              "  if (n.type === 'V') { out.v.push(n.props.m); out.text += '<V>'; return; }\n"
+              "  if (n.type === 'Unavailable') { out.na.push(n.props.reason); out.text += '<NA>'; return; }\n"
+              "  if (n.props.className === 'hd-late') out.late.push({ word: n.children.join('').trim(), title: n.props.title });\n"
+              "  n.children.forEach(function (x) { walk(x, out); });\n"
+              "}\n"
+              "const cases = " + json.dumps(cases) + ";\nconst out = {};\n"
+              "for (const k in cases) {\n"
+              "  const r = MoveRuleLine({ names: ['BTC'], deck: cases[k] });\n"
+              "  if (r === null) { out[k] = null; continue; }\n"
+              "  const o = { v: [], na: [], late: [], text: '' }; walk(r, o); out[k] = o;\n"
+              "}\n"
+              "process.stdout.write(JSON.stringify(out));\n")
+    r = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, timeout=30, check=True)
+    return json.loads(r.stdout)
+
+
+def _move_deck(status, values="shown", reason="r", **win):
+    """A deck with one market whose trades block has the given status and values key (None: an older block without it)
+    and one 5 min window with a 2.5% measurement against a 2% threshold."""
+    tf = {"field": "trades", "status": status, "reason": reason}
+    if values is not None:
+        tf["values"] = values
+    w = {"move_pct": {"value": 2.5, "unit": "%"}, "threshold_pct": 2.0, "complete": True, "buckets_covered": 20, "buckets_wanted": 20,
+         "enabled": True, "cooldown_remaining_s": {"up": 0, "down": 0}}
+    w.update(win)
+    return {"BTC": {"trades_freshness": tf, "move": {"rule": "x", "windows": {"5m": w}}}}
+
+
+@needs_node
+def test_move_rule_line_shows_the_measurement_under_a_label_and_withholds_without_progress():
+    """The owner's rule of Nov 24 on the move rule row (a review of Dec 1): a measurement the plugin serves with values
+    "shown" is rendered, with the trades status beside it in the late tone when it isn't fresh (delayed, or clock-unverified;
+    the reason in the hover); one served with values "withheld" (stale, a quiet feed) is withheld with the reason, as
+    before; an older block without the key is read by its status, fresh only, as ageShown reads one."""
+    pct = {"value": 2.5, "unit": "%"}
+    out = _run_rule({
+        "fresh": _move_deck("fresh"),
+        "delayed": _move_deck("delayed", reason="source time is 70.0 s old (limit 65 s, clock bound 0.050 s): the feed is advancing but behind"),
+        "unverified": _move_deck("unverified", reason="source age 64.99 s is within the clock bound (0.050 s) of its 65 s limit"),
+        "stale": _move_deck("stale", values="withheld", reason="no progress for 61.0 s (max age 60.0 s)"),
+        "quiet": _move_deck("unverified", values="withheld", reason="quiet market: no trade for 31.0 s"),
+        "off": _move_deck("delayed", enabled=False),
+        "old_fresh": _move_deck("fresh", values=None),
+        "old_delayed": _move_deck("delayed", values=None),
+        "no_freshness": {"BTC": {"move": _move_deck("fresh")["BTC"]["move"]}},
+        "no_move": {"BTC": {"trades_freshness": {"field": "trades", "status": "fresh", "values": "shown"}}},
+    })
+    f = out["fresh"]
+    assert f["v"] == [pct] and f["na"] == [] and f["late"] == [] and f["text"].endswith("BTC 5 min <V> of 2%")
+    for name, reason_head in (("delayed", "trades delayed: source time is 70.0 s old"), ("unverified", "trades unverified: source age 64.99 s")):
+        o = out[name]
+        assert o["v"] == [pct] and o["na"] == [], name
+        assert [l["word"] for l in o["late"]] == [name] and o["late"][0]["title"].startswith(reason_head), (name, o["late"])
+        assert o["text"].endswith("BTC 5 min <V> of 2% " + name), o["text"]
+    for name, word in (("stale", "stale"), ("quiet", "unverified"), ("old_delayed", "delayed")):
+        o = out[name]
+        assert o["v"] == [] and o["late"] == [] and len(o["na"]) == 1 and o["na"][0].startswith("trades " + word + ": "), (name, o)
+        assert o["text"].endswith("BTC 5 min <NA>"), o["text"]
+    assert out["off"]["v"] == [] and out["off"]["na"] == [] and out["off"]["late"] == [] and out["off"]["text"].endswith("BTC 5 min off")
+    assert out["old_fresh"]["v"] == [pct] and out["old_fresh"]["late"] == [] and out["old_fresh"]["na"] == []
+    assert out["no_freshness"]["na"] == ["trades freshness not in snapshot"] and out["no_freshness"]["v"] == []
+    assert out["no_move"] is None
 
 
 def test_the_banner_row_formats_only():

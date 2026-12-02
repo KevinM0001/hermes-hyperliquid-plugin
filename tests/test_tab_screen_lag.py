@@ -290,6 +290,72 @@ def test_t2_the_context_lapse_uses_the_same_suffix():
     assert out2["unavailable"] == [{"field": "activeAssetCtx", "status": "unverified", "reason": out2["freshness"]["ctx"]["reason"]}]
 
 
+@needs_node
+def test_t2_a_withhold_on_screen_marks_the_block_withheld_and_not_advancing():
+    """The 31 s case of a review of Dec 1: a field shown delayed at build whose progress age passes its max age on screen
+    reads stale with values "withheld" AND feed_advancing false, so the block agrees with the values it comes with; the
+    context block says the same once its receipt age passes the max age (its values null); a relabel (trades, fresh to
+    delayed) keeps feed_advancing true with values "shown"; and serving_public.age_market says the same, block by block."""
+    from hl_desk.serving_public import age_market
+    bf = dict(BOOK_FAST, status="delayed", values="shown", feed_advancing=True, progress_age_s=0.5, max_age_s=30.0, reason="d")
+    tr = dict(TRADES, values="shown", feed_advancing=True)      # fresh at build: relabelled delayed at 31 s (71.0 s > 65 s)
+    ctx = {"field": "activeAssetCtx", "status": "unverified", "values": "shown", "feed_advancing": True, "progress_age_s": 1.0, "max_age_s": 20.0}
+    m0 = dict(_public_market(), freshness={"trades": tr, "book_fast": bf, "ctx": ctx},
+              labelled=[{"field": "book_fast", "status": "delayed", "reason": "d"}],
+              unavailable=[{"field": "activeAssetCtx", "status": "unverified", "reason": "x"}],
+              context={"mark": {"value": 1.0, "unit": "USD", "status": "unverified", "received_age_s": 1.0}})
+    payload = {"served": {"latest": True, "age_s": 0.0}, "market": m0}
+
+    def flags(fr):
+        return {k: (v["status"], v["values"], v["feed_advancing"]) for k, v in fr.items()}
+
+    same = _age_shown(payload, 5.0)["market"]                                  # within the allowance: as built, ages advanced
+    assert flags(same["freshness"]) == {"trades": ("fresh", "shown", True), "book_fast": ("delayed", "shown", True), "ctx": ("unverified", "shown", True)}
+    assert same["context"]["mark"]["value"] == 1.0 and same["freshness"]["book_fast"]["progress_age_s"] == 5.5
+    late = _age_shown(payload, 31.0)["market"]
+    fr = late["freshness"]
+    assert flags(fr) == {"trades": ("delayed", "shown", True), "book_fast": ("stale", "withheld", False), "ctx": ("unverified", "withheld", False)}
+    assert fr["book_fast"]["progress_age_s"] == 31.5 and fr["book_fast"]["max_age_s"] == 30.0 and fr["ctx"]["progress_age_s"] == 32.0
+    assert late["book"]["top"]["best_bid"]["value"] is None and late["context"]["mark"]["value"] is None
+    py = age_market(m0, 31.0, "no new snapshot for 31 s")
+    assert flags(py["freshness"]) == flags(fr)
+    assert {k: v["progress_age_s"] for k, v in py["freshness"].items()} == {k: v["progress_age_s"] for k, v in fr.items()}
+    assert [l["field"] for l in py["labelled"]] == [l["field"] for l in late["labelled"]] == ["trades"]
+    assert sorted(u["field"] for u in py["unavailable"]) == sorted(u["field"] for u in late["unavailable"]) == ["activeAssetCtx", "book_fast"]
+    assert py["book"]["top"]["best_bid"]["value"] is None and py["context"]["mark"]["value"] is None
+
+
+@needs_node
+def test_t2_a_source_age_within_the_clock_bound_of_its_limit_reads_unverified_on_screen():
+    """A fresh field re-judged on screen takes the build's label (a review of Dec 1): with the trades' source age 3.5 s at
+    build, limit 35 s and bound 0.5 s, 31.5 s on screen puts it at 35.0 s, within the bound of the limit: "unverified" with
+    the clock reason, values kept, listed in labelled, the watch price labelled; 32.1 s (35.6 s) is past the limit by more
+    than the bound: "delayed". serving_public.age_market gives the same label and reason at the same age."""
+    from hl_desk.serving_public import age_market
+    tr = {"field": "trades", "status": "fresh", "values": "shown", "feed_advancing": True, "progress_age_s": 0.5, "max_age_s": 60.0,
+          "source_age_s": 3.5, "source_max_age_s": 35.0, "clock_bound_s": 0.5}
+    m0 = dict(_public_market(), freshness={"trades": tr})
+    payload = {"served": {"latest": True, "age_s": 0.0}, "market": m0,
+               "deck": {"HYPE": {"trades_freshness": dict(tr), "card": dict(CARD, market="HYPE"), "watch": dict(WATCH)}}}
+    assert _age_shown(payload, 31.0)["market"]["freshness"]["trades"]["status"] == "fresh"       # 34.5 + 0.5 = 35.0: at the limit, not past it
+    for age, status, head in ((31.5, "unverified", "source age 35.0 s is within the clock bound (0.500 s) of its 35 s limit"),
+                              (32.1, "delayed", "source time 35.6 s old (max 35 s with a 0.5 s clock bound)")):
+        when = "no new snapshot for 32 s"
+        out = _age_shown(payload, age)
+        f = out["market"]["freshness"]["trades"]
+        assert f["status"] == status and f["values"] == "shown" and f["feed_advancing"] is True, (age, f)
+        assert f["reason"] == head + "; " + when, f["reason"]
+        assert out["market"]["labelled"] == [{"field": "trades", "status": status, "reason": f["reason"]}] and "unavailable" not in out["market"]
+        assert out["market"]["flow"] == m0["flow"] and out["market"]["deck"]["card"] == CARD
+        w = out["market"]["deck"]["watch"]
+        assert w["price"] == 100.0 and w["price_status"] == status and w["price_status_reason"] == f["reason"]
+        hype = out["deck"]["HYPE"]
+        assert hype["trades_freshness"]["status"] == status and hype["watch"]["price_status"] == status and hype["card"] == dict(CARD, market="HYPE")
+        py = age_market(m0, age, when)["freshness"]["trades"]
+        assert py["status"] == status and py["values"] == "shown" and py["feed_advancing"] is True
+        assert py["reason"].replace(", no new snapshot", "; no new snapshot") == f["reason"]
+
+
 # --- T.4: the gate's limit wording ------------------------------------------------------------------------
 
 @needs_node
@@ -345,7 +411,14 @@ def test_t6_the_updated_blocks_pin_their_constants_and_words():
     # the lapse gate (a review of Nov 25): every shown field on its progress, a fresh one on its source time, ctx apart
     assert 'const shown = f.values === undefined ? f.status === "fresh" : f.values === "shown";' in age
     assert 'if (f.status !== "fresh") return null;' in age and 'if (k === "ctx") return;' in age
-    assert 'values: l[0] === "delayed" ? "shown" : "withheld"' in age
+    # the source-time rule is the build's (a review of Dec 1): past the limit by more than the bound delayed, within the
+    # bound of it unverified; only stale withholds, and a withheld block says values withheld, feed_advancing false
+    assert 'if (est - b > f.source_max_age_s) {' in age and 'if (est + b > f.source_max_age_s) {' in age
+    assert '" s) of its " + f.source_max_age_s + " s limit"' in age
+    assert 'values: l[0] === "stale" ? "withheld" : "shown"' in age and 'if (l[0] === "stale") o.feed_advancing = false;' in age
+    assert '(l[0] === "stale" ? withholds : relabels)[k]' in age and '=== "delayed" ? relabels' not in age
+    assert 'if (lapsed) { fr2.ctx.values = "withheld"; fr2.ctx.feed_advancing = false; }' in age
+    assert 'values: l[0] === "delayed" ? "shown" : "withheld"' not in age
     assert "delete o.price_status; delete o.price_status_reason;" in age
     assert 'f.status !== "fresh" || !screenLag' not in age
     for gone in ("ageS > 3", "after 3 s", "Snapshot on screen: ", "while on screen", "check the plugin's Start/Stop"):

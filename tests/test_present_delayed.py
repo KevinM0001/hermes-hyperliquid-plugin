@@ -27,6 +27,7 @@ import pytest
 
 import hl_desk
 from hl_desk import clock, schema, tools
+from hl_desk.freshness import FieldTracker
 from hl_desk.node import panels
 from hl_desk.node.client import EXECS_ONLY_REASON, WAITING_REASON
 from hl_desk.node.serving import aged_status
@@ -581,6 +582,75 @@ def test_serving_time_lapse_to_delayed_relabels_and_to_stale_withholds():
     assert not [l for l in d["labelled"] if l["field"] == fd["field"]]
 
 
+def test_a_withhold_at_serving_marks_the_block_withheld_and_not_advancing():
+    """A field shown at build (delayed) whose progress age passes its max age by the time it is served (31.0 s past a 30 s
+    limit) reads stale with values 'withheld' AND feed_advancing false, so the block agrees with the values it comes with
+    (a review of Dec 1); the context block says the same once its receipt age passes the max age (its values null); a
+    relabel (trades, fresh to delayed) keeps feed_advancing true with values 'shown'; within the limits only the ages move."""
+    bf = {"field": "l2Book fast (5 levels)", "status": "delayed", "values": "shown", "feed_advancing": True, "progress_age_s": 29.5,
+          "max_age_s": 30.0, "source_age_s": 40.0, "source_max_age_s": 5.0, "clock_bound_s": 0.05, "reason": "d"}
+    tr = {"field": "trades", "status": "fresh", "values": "shown", "feed_advancing": True, "progress_age_s": 0.5, "max_age_s": 60.0,
+          "source_age_s": 64.5, "source_max_age_s": 65.0, "clock_bound_s": 0.05}
+    ctx = {"field": "activeAssetCtx", "status": "unverified", "values": "shown", "feed_advancing": True, "progress_age_s": 19.5, "max_age_s": 20.0}
+    m = {"market": "BTC", "freshness": {"book_fast": bf, "trades": tr, "ctx": ctx},
+         "book": {"top": {"best_bid": {"value": 100.0, "unit": "USD"}, "book_time_ms": 1}},
+         "context": {"mark": {"value": 1.0, "unit": "USD", "status": "unverified", "received_age_s": 19.5}},
+         "labelled": [{"field": bf["field"], "status": "delayed", "reason": "d"}],
+         "unavailable": [{"field": "activeAssetCtx", "status": "unverified", "reason": "x"}]}
+    flags = lambda fr: {k: (v["status"], v["values"], v["feed_advancing"]) for k, v in fr.items()}      # noqa: E731
+    same = age_market(m, 0.4, SERVED)
+    assert flags(same["freshness"]) == {"book_fast": ("delayed", "shown", True), "trades": ("fresh", "shown", True), "ctx": ("unverified", "shown", True)}
+    assert same["freshness"]["book_fast"]["progress_age_s"] == 29.9 and same["context"]["mark"]["value"] == 1.0
+    out = age_market(m, 1.5, SERVED)
+    fr = out["freshness"]
+    assert flags(fr) == {"book_fast": ("stale", "withheld", False), "trades": ("delayed", "shown", True), "ctx": ("unverified", "withheld", False)}
+    assert fr["book_fast"]["progress_age_s"] == 31.0 and fr["book_fast"]["max_age_s"] == 30.0
+    assert fr["book_fast"]["reason"] == "no progress for 31.0 s (max 30 s), " + SERVED
+    assert fr["ctx"]["progress_age_s"] == 21.0 and fr["ctx"]["reason"].endswith("(no progress for 21.0 s, max age 20 s), " + SERVED)
+    assert out["book"]["top"]["best_bid"]["value"] is None and out["context"]["mark"]["value"] is None
+    assert [l["field"] for l in out["labelled"]] == ["trades"]
+    assert sorted(u["field"] for u in out["unavailable"]) == sorted([bf["field"], "activeAssetCtx"])
+    assert all(u["status"] == fr[k]["status"] for k in ("book_fast", "ctx") for u in out["unavailable"] if u["field"] == fr[k]["field"])
+
+
+class _Bound:
+    def __init__(self, s):
+        self.s = s
+
+    def get(self):
+        return (self.s, "configured clock_error_bound_ms")
+
+
+@pytest.mark.parametrize("age_s", [4.4, 4.6, 5.0, 5.4, 5.6, 7.0])
+def test_a_serving_time_lapse_on_the_source_time_is_labelled_as_the_build_labels_it(age_s):
+    """The serving gate's label for a source age around the limit (35 s, clock bound 0.5 s) is the one FieldTracker.evaluate
+    gives at the same instant (a review of Dec 1): fresh while the age plus the bound is within the limit, 'unverified' with
+    the clock reason while the age is within the bound of the limit, 'delayed' past it by more than the bound; values shown
+    and the feed advancing under every one of them, never 'delayed' for an age the build calls unverified."""
+    tr = FieldTracker("trades", "source_time_progress", 60.0, "stale", "a trade with a later time", source_max_age_s=35.0)
+    tr.on_progress(0, source_ms=0)
+    f0 = tr.evaluate(int(0.5 * NS), "connected", now_wall_ms=30_000, clock=_Bound(0.5))
+    assert f0["status"] == "fresh" and f0["values"] == "shown"
+    m = {"market": "BTC", "freshness": {"trades": f0}, "flow": {"values": {"volume": {"value": 1.0, "unit": "USD"}}}}
+    aged = age_market(m, age_s, SERVED)
+    f = aged["freshness"]["trades"]
+    now = tr.evaluate(int((0.5 + age_s) * NS), "connected", now_wall_ms=int(round((30 + age_s) * 1000)), clock=_Bound(0.5))
+    assert f["status"] == now["status"], (age_s, f["reason"], now["reason"])
+    assert f["values"] == now["values"] == "shown" and f["feed_advancing"] is True and now["feed_advancing"] is True
+    assert aged["flow"]["values"]["volume"]["value"] == 1.0
+    est = f"{30 + age_s:.1f}"
+    if now["status"] == "unverified":
+        assert f["reason"] == f"source age {est} s is within the clock bound (0.500 s) of its 35 s limit, " + SERVED
+        assert now["reason"].startswith(f"source age {est} s is within the clock bound (0.500 s) of its 35")
+        assert [l["field"] for l in aged["labelled"]] == ["trades"]
+    elif now["status"] == "delayed":
+        assert f["reason"] == f"source time {est} s old (max 35 s with a 0.5 s clock bound), " + SERVED
+        assert now["reason"].startswith(f"source time is {est} s old (limit 35")
+        assert [l["field"] for l in aged["labelled"]] == ["trades"]
+    else:
+        assert now["status"] == "fresh" and "labelled" not in aged and f["reason"] is None
+
+
 # --- A.12 and A.13: the assumed bounds ---------------------------------------------------------------------------------
 
 def _forget_clock():
@@ -736,7 +806,35 @@ def test_the_schema_and_docs_say_so():
     assert "is withheld on screen while the tools relabel it" not in readme and "re-judges fields that were fresh when the snapshot was built" not in readme
     assert "re-judges a held snapshot as the tools do at serving" in readme and "values that lapse to stale turn unavailable in place" in readme
     assert "Besides that, the two files it reads outside its data" in readme
-    assert "installs its one dependency during enable, no prompt" not in readme and "--yes-deps" in readme
+    # the install sentences (a review of Dec 1): `hermes plugins enable` admits a plugin's Python dependency through
+    # Hermes's package manager with no prompt (the y/N consent gate is `hermes plugins install`'s, and an update's that
+    # declares new dependencies); the Quickstart and the install block say the same thing, and neither says Hermes asks
+    assert readme.count("through Hermes's package manager, with no prompt") == 2
+    assert "enabling it installs its single dependency (`websockets`) through Hermes's package manager, with no prompt." in readme
+    assert "# installs its one dependency (websockets>=13.0,<16) through Hermes's package manager, with no prompt" in readme
+    assert "asks once" not in readme and "--yes-deps" not in readme and "answer yes" not in readme
+    # the 1.0.0 sentences corrected (a review of Dec 1): the tab's allowance is 30 s, a grouped ladder is withheld only when
+    # its book has stopped progressing, the serving relabel takes the build's label (delayed or unverified)
+    assert "the delay bar says when the snapshot is past 5 s" not in readme and "five seconds" not in readme and "as for node results" not in readme
+    assert "once the snapshot has been on screen past the tab's 30 s allowance (below), values that lapse to stale turn unavailable in place" in readme
+    assert "whose book isn't fresh is withheld whole" not in readme
+    assert ("a grouped ladder whose book has stopped progressing (stale) is withheld whole, with the reason, while one whose book is delayed "
+            "or clock-unverified keeps its rows and carries the book's status beside them (`freshness`)") in readme
+    assert "relabelled, \"delayed\" past the limit by more than the clock bound, \"unverified\" within the bound of it" in readme
+    assert "is relabelled \"delayed\" or \"unverified\" (listed in `labelled`, values kept)" in readme
+    assert "(its block reads `values: withheld`, `feed_advancing: false`)" in readme
+    # the schema's unverified text no longer says the context is the only family served; the serving rule is the build's
+    unv = s["freshness"]["statuses"]["unverified"]
+    assert "the one family" not in unv and "the only family" not in unv
+    assert "Context values, never fresh, are served marked with the receipt age" in unv and "Every other field's values are shown (values: shown)" in unv
+    assert "relabelled unverified by the same rule" in unv
+    sl = s["freshness"]["served_latest"]
+    assert "source_age + age - clock bound > source_max_age reads delayed" in sl and "(within the bound of the limit) reads unverified" in sl
+    assert "and so does a lapse to unverified" in sl and "marks the block values 'withheld', feed_advancing false" in sl
+    assert "one within the bound of the limit reads unverified, either relabelled (listed in labelled)" in tab
+    assert "its block marked values 'withheld' and feed_advancing false (the context block too)" in tab
+    dec1 = [c for c in s["changes"] if c.startswith("1.6.0 also (a review of Dec 1")]
+    assert len(dec1) == 1 and all(w in dec1[0] for w in ("'unverified'", "feed_advancing false", "move rule row", "grouped ladders"))
     assert "shown as DELAYED" not in formula and "shown as 'delayed' with the figure" in formula
     for word in ("last_watermark_age_ms", "current_ms", "covered_ms", "no_watermark_ms", "ahead_note", "last_sample_age_ms",
                  "re-ages a LIVE block only", "never made while the connection isn't up", "refilled with well-clocked lines"):
@@ -760,6 +858,16 @@ def test_the_schema_and_docs_say_so():
         assert word in snap_doc, word
     assert "re-judges it only after 30 s on screen (the screen allowance, Nov 10); tools re-judge" not in snap_doc
     assert "no node panel on screen for 60 s" not in snap_doc
+    # late node panels are served labelled, at build and at serving alike (a review of Dec 1): the 1.0.0 sentences that
+    # withheld the stops and the flow map on a lapse are gone, and the lapse rule names the build's labels
+    for gone in ("When the book lapses by serving time", "when the triggers lapse, the whole `stops` is withheld",
+                 "when it has lapsed by the time a latest snapshot is served", "while the flow family isn't LIVE or REPLAY"):
+        assert gone not in snap_doc, gone
+    assert "A book, bands or trigger family that is BEHIND or STALE, at build or by the time a latest snapshot is served, keeps all of this" in snap_doc
+    assert "while the triggers are INVALID the whole `stops` is `{available: false, reason}`" in snap_doc
+    assert "a BEHIND or STALE flow family keeps the map, at build and when a latest snapshot is served alike" in snap_doc
+    assert "`delayed` (source time past its limit by more than the clock bound) or `unverified` (within the bound of the limit)" in snap_doc
+    assert "its block `values: withheld`, `feed_advancing: false`" in snap_doc
     assert "silent_ms" in skills["skills/hyperliquid-commentary/SKILL.md"]
     for rel in ("README.md", "schema/metrics.v1.json", "plugin.yaml", "docs/SNAPSHOT.md"):
         assert "500 ms" in texts[rel], rel
