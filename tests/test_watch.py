@@ -564,7 +564,7 @@ def test_hl_watch_tool_answers_the_snapshots_blocks_in_the_tool_envelope():
 def test_hl_watch_is_registered_everywhere_and_the_schema_defines_it():
     assert tools.HANDLERS["hl_watch"] is tools.hl_watch and tools.SCHEMAS["hl_watch"]["name"] == "hl_watch"
     assert "required" not in tools.SCHEMAS["hl_watch"]["parameters"] and set(tools.SCHEMAS["hl_watch"]["parameters"]["properties"]) == {"market", "snapshot_id"}
-    for rel in ("plugin.yaml", "catalog/hyperliquid-desk.yaml", "README.md", "docs/SNAPSHOT.md", "docs/DEMO.md"):
+    for rel in ("plugin.yaml", "catalog/hyperliquid-desk.yaml", "README.md", "docs/REFERENCE.md", "docs/SNAPSHOT.md", "docs/DEMO.md"):
         assert "hl_watch" in (ROOT / rel).read_text(), rel
     assert "deck.watch" in (ROOT / "docs" / "SNAPSHOT.md").read_text()
     s = schema.load()

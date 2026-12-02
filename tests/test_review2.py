@@ -210,8 +210,9 @@ def test_long_data_dir_gets_a_short_private_socket(tmp_path, short_root, monkeyp
         fallback.rmdir()
 
 
-# --- DEFERRED 3: the README no longer describes a snapshot file ---------------------------------
+# --- DEFERRED 3: the README (and its long form, docs/REFERENCE.md) no longer describes a snapshot file -----------
 
 def test_readme_describes_in_memory_snapshots_only():
-    readme = (ROOT / "README.md").read_text()
-    assert "snapshot file" not in readme and "latest_snapshot.json" not in readme
+    for rel in ("README.md", "docs/REFERENCE.md"):
+        text = (ROOT / rel).read_text()
+        assert "snapshot file" not in text and "latest_snapshot.json" not in text, rel

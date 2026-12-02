@@ -599,43 +599,45 @@ def test_schema_defines_the_move_alert():
 
 def test_docs_name_the_settings_the_route_and_the_words():
     texts = {rel: (ROOT / rel).read_text(encoding="utf-8") for rel in
-             ("plugin.yaml", "README.md", "docs/SNAPSHOT.md", "schema/metrics.v1.json", "docs/ENDPOINTS.md",
-              "skills/hyperliquid-commentary/SKILL.md")}
+             ("plugin.yaml", "README.md", "docs/REFERENCE.md", "docs/SNAPSHOT.md", "schema/metrics.v1.json", "docs/ENDPOINTS.md",
+              "skills/hyperliquid-commentary/SKILL.md")}      # docs/REFERENCE.md: the README's long form (the split of Dec 2)
     for key in ("move_alert_5m_pct", "move_alert_1h_pct", "move_alert_cooldown_s", "alert_sound_file"):
-        for rel in ("plugin.yaml", "README.md", "docs/SNAPSHOT.md", "schema/metrics.v1.json"):
+        for rel in ("plugin.yaml", "README.md", "docs/REFERENCE.md", "docs/SNAPSHOT.md", "schema/metrics.v1.json"):
             assert key in texts[rel], (key, rel)
-    for rel in ("README.md", "docs/SNAPSHOT.md", "docs/ENDPOINTS.md"):
+    for rel in ("README.md", "docs/REFERENCE.md", "docs/SNAPSHOT.md", "docs/ENDPOINTS.md"):
         assert "alert-sound" in texts[rel], rel
-    for rel in ("README.md", "plugin.yaml"):
+    for rel in ("README.md", "docs/REFERENCE.md", "plugin.yaml"):
         assert "throwback two-note uh-oh clip" in texts[rel] and "uh-oh chime" not in texts[rel], rel
     for rel in ("docs/SNAPSHOT.md", "skills/hyperliquid-commentary/SKILL.md"):
         assert "from_time" in texts[rel], rel
-    for rel in ("README.md", "skills/hyperliquid-commentary/SKILL.md"):
+    for rel in ("docs/REFERENCE.md", "skills/hyperliquid-commentary/SKILL.md"):
         assert "when it fired" in texts[rel], rel
-    assert "click the page to enable" in texts["README.md"] and "background" in texts["README.md"]
-    assert "hyperliquid-desk.sound" in texts["README.md"]
+    assert "click the page to enable" in texts["docs/REFERENCE.md"] and "background" in texts["docs/REFERENCE.md"] and "background" in texts["README.md"]
+    assert "hyperliquid-desk.sound" in texts["docs/REFERENCE.md"]
     skill = texts["skills/hyperliquid-commentary/SKILL.md"]
     assert "| move (public trades) |" in skill and "- Move alert:" in skill and "or a move alert" in skill
     assert "`deck.move`" in texts["docs/SNAPSHOT.md"] and "| move" in texts["docs/SNAPSHOT.md"]
     assert "`schema/metrics.v1.json` (v" + schema.load()["version"] + ")" in texts["README.md"]
-    for rel in ("README.md", "docs/SNAPSHOT.md", "plugin.yaml", "schema/metrics.v1.json"):
+    for rel in ("docs/REFERENCE.md", "docs/SNAPSHOT.md", "plugin.yaml", "schema/metrics.v1.json"):
         assert "starts the rule afresh" in texts[rel], rel        # what a collector restart does to the cooldown
     for rel in ("docs/SNAPSHOT.md", "schema/metrics.v1.json"):
         assert "no counted trade in the window yet" in texts[rel], rel
-    for rel in ("README.md", "plugin.yaml"):
+    for rel in ("docs/REFERENCE.md", "plugin.yaml"):
         assert "click or key press" in texts[rel], rel
-    for rel in ("README.md", "docs/ENDPOINTS.md"):
+    for rel in ("docs/REFERENCE.md", "docs/ENDPOINTS.md"):
         assert "final path component" in texts[rel] and "parent directories are followed" in texts[rel], rel
-    assert "a bundled throwback two-note uh-oh clip" in texts["README.md"] and "no audio file is bundled" not in texts["README.md"]
-    assert "`builtin=1`" in texts["README.md"] and "synthesized in the browser is the fallback" in texts["README.md"]
-    assert "already has focus is never prefixed" in texts["README.md"]
-    assert "oldest whole 15 s bucket inside the current coverage segment" in texts["README.md"]
+    for rel in ("README.md", "docs/REFERENCE.md"):
+        assert "a bundled throwback two-note uh-oh clip" in texts[rel] and "no audio file is bundled" not in texts[rel], rel
+    assert "`builtin=1`" in texts["docs/REFERENCE.md"] and "synthesized in the browser is the fallback" in texts["docs/REFERENCE.md"]
+    assert "already has focus is never prefixed" in texts["docs/REFERENCE.md"]
+    assert "oldest whole 15 s bucket inside the current coverage segment" in texts["docs/REFERENCE.md"]
     # the move rows (a re-check of Dec 2): a delayed or clock-unverified measurement is shown with the trades status as its label,
     # at serving and on screen; only withheld trades values (stale, a quiet feed, warming up, disconnected, stopped) withhold it
-    assert "withheld with the reason while the trades feed isn't fresh" not in texts["README.md"]
-    assert texts["README.md"].count("withheld with the reason only while the trades values are withheld (stale, a quiet feed, warming up, disconnected, stopped)") == 2
-    assert "shown under a delayed or clock-unverified trades status (the trades status beside it is its label)" in texts["README.md"]
-    assert "a delayed or clock-unverified measurement with the trades status beside it and the reason in its hover" in texts["README.md"]
+    for rel in ("README.md", "docs/REFERENCE.md"):
+        assert "withheld with the reason while the trades feed isn't fresh" not in texts[rel], rel
+    assert texts["docs/REFERENCE.md"].count("withheld with the reason only while the trades values are withheld (stale, a quiet feed, warming up, disconnected, stopped)") == 2
+    assert "shown under a delayed or clock-unverified trades status (the trades status beside it is its label)" in texts["docs/REFERENCE.md"]
+    assert "a delayed or clock-unverified measurement with the trades status beside it and the reason in its hover" in texts["docs/REFERENCE.md"]
     assert "when trades aren't fresh" not in texts["docs/SNAPSHOT.md"] and "while trades aren't fresh" not in texts["schema/metrics.v1.json"]
     assert "under a delayed or clock-unverified trades status they are shown, that status their label" in texts["docs/SNAPSHOT.md"]
     assert "shown under a delayed or clock-unverified trades status, that status their label" in schema.load()["alerts"]["move"]["completeness_rule"]

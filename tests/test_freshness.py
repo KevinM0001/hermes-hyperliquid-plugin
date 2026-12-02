@@ -325,9 +325,9 @@ def test_the_basis_is_shown_in_the_tab_tooltip_and_named_in_the_docs():
     for rel in ("dashboard/src/app.js", "dashboard/dist/index.js"):
         src = (root / rel).read_text()
         assert '"clock bound: "' in src and "f.clock_bound_basis" in src, rel
-    for rel in ("plugin.yaml", "README.md", "schema/metrics.v1.json", "docs/SNAPSHOT.md"):
+    for rel in ("plugin.yaml", "README.md", "docs/REFERENCE.md", "schema/metrics.v1.json", "docs/SNAPSHOT.md"):
         text = (root / rel).read_text()
         assert "macOS" in text and "250 ms" in text and "clock_error_bound_ms" in text, rel
-    for rel in ("plugin.yaml", "README.md", "schema/metrics.v1.json"):
+    for rel in ("plugin.yaml", "README.md", "docs/REFERENCE.md", "schema/metrics.v1.json"):
         text = (root / rel).read_text()
         assert "500 ms" in text and "1000 ms" in text, rel      # the WSL and unsynchronized-Linux assumptions (1.1.0)

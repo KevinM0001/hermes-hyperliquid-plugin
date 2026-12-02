@@ -811,7 +811,7 @@ def test_the_schema_and_docs_say_so():
     assert any(c.startswith("1.5.0 (decision of Nov 24") and "present delayed data" in c for c in s["changes"])
     new = [c for c in s["changes"] if c.startswith("1.6.0 (decision of Nov 25")]
     assert len(new) == 1 and all(w in new[0] for w in ("catching_up_hold_ms", "silent_ms", "loading", "no new snapshot for N s"))
-    texts = {rel: (ROOT / rel).read_text(encoding="utf-8") for rel in ("schema/metrics.v1.json", "README.md", "plugin.yaml", "docs/SNAPSHOT.md")}
+    texts = {rel: (ROOT / rel).read_text(encoding="utf-8") for rel in ("schema/metrics.v1.json", "README.md", "docs/REFERENCE.md", "plugin.yaml", "docs/SNAPSHOT.md")}
     py = {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in (ROOT / "hl_desk").rglob("*.py")}
     docs = {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in (ROOT / "docs").glob("*.md")}
     skills = {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in (ROOT / "skills").rglob("*.md")}
@@ -821,42 +821,49 @@ def test_the_schema_and_docs_say_so():
     c.on_line(hello_from(read_recording(XYZ)[0]), 0, 0)
     assert panels.provenance(c, SP)["protocol"] == "l4-livefeed v2 (document revision 2.3)"
     readme = texts["README.md"]
+    reference = texts["docs/REFERENCE.md"]      # the long form (the README split of Dec 2): a sentence that left the README is read here
+    for word in ("WSL2", "500 ms", "1000 ms", "hermes plugins enable hyperliquid-desk", "sidebar", "1.1.0", "Hermes Desktop", "fcntl",
+                 "v0.23.4", "labelled", "(v1.6.0)"):
+        assert word in readme, word
     for word in ("WSL2", "500 ms", "1000 ms", "hermes plugins enable hyperliquid-desk", "sidebar", "revision 2.3", "c4919342",
                  "1.1.0", "Hermes Desktop", "fcntl", "v0.23.4", "clock is ahead", "labelled", "(v1.6.0)"):
-        assert word in readme, word
-    assert "(v1.5.0)" not in readme
-    chips = next(l for l in readme.splitlines() if l.startswith("  - Each family's chip says"))
+        assert word in reference, word
+    assert "(v1.5.0)" not in readme and "(v1.5.0)" not in reference
+    chips = next(l for l in reference.splitlines() if l.startswith("  - Each family's chip says"))
     for word in ('"feed silent 35 s"', '"catching up, 40 s behind"', '"loading"', "or a view the relay doesn't send in full here"):
         assert word in chips, word
-    assert "CATCHING UP (" not in readme
-    screen = next(l for l in readme.splitlines() if "The screen has a 30 s allowance" in l)
+    assert "CATCHING UP (" not in readme and "CATCHING UP (" not in reference
+    screen = next(l for l in reference.splitlines() if "The screen has a 30 s allowance" in l)
     for word in ('"no new snapshot for N s"', 'relabelled "delayed"', "Start/Stop buttons at the top of the page"):
         assert word in screen, word
-    assert "check the plugin's Start/Stop on the Desk" not in readme
+    assert "check the plugin's Start/Stop on the Desk" not in readme and "check the plugin's Start/Stop on the Desk" not in reference
     # the review of Nov 25: the tab re-judges every shown field, the install comment matches Hermes's consent step
-    assert "is withheld on screen while the tools relabel it" not in readme and "re-judges fields that were fresh when the snapshot was built" not in readme
-    assert "re-judges a held snapshot as the tools do at serving" in readme and "values that lapse to stale turn unavailable in place" in readme
-    assert "Besides that, the two files it reads outside its data" in readme
+    for text in (readme, reference):
+        assert "is withheld on screen while the tools relabel it" not in text and "re-judges fields that were fresh when the snapshot was built" not in text
+    assert "re-judges a held snapshot as the tools do at serving" in reference and "values that lapse to stale turn unavailable in place" in reference
+    assert "Besides that, the two files it reads outside its data" in readme and "Besides that, the two files it reads outside its data" in reference
     # the install sentences (a review of Dec 1): `hermes plugins enable` admits a plugin's Python dependency through
     # Hermes's package manager with no prompt (the y/N consent gate is `hermes plugins install`'s, and an update's that
     # declares new dependencies); the Quickstart and the install block say the same thing, and neither says Hermes asks
     assert readme.count("through Hermes's package manager, with no prompt") == 2
     assert "enabling it installs its single dependency (`websockets`) through Hermes's package manager, with no prompt." in readme
     assert "# installs its one dependency (websockets>=13.0,<16) through Hermes's package manager, with no prompt" in readme
-    assert "asks once" not in readme and "--yes-deps" not in readme and "answer yes" not in readme
+    for text in (readme, reference):
+        assert "asks once" not in text and "--yes-deps" not in text and "answer yes" not in text
     # the 1.0.0 sentences corrected (a review of Dec 1): the tab's allowance is 30 s, a grouped ladder is withheld only when
     # its book has stopped progressing, the serving relabel takes the build's label (delayed or unverified)
-    assert "the delay bar says when the snapshot is past 5 s" not in readme and "five seconds" not in readme and "as for node results" not in readme
-    assert "once the snapshot has been on screen past the tab's 30 s allowance (below), values that lapse to stale turn unavailable in place" in readme
-    assert "whose book isn't fresh is withheld whole" not in readme
+    for text in (readme, reference):
+        assert "the delay bar says when the snapshot is past 5 s" not in text and "five seconds" not in text and "as for node results" not in text
+        assert "whose book isn't fresh is withheld whole" not in text
+    assert "once the snapshot has been on screen past the tab's 30 s allowance (below), values that lapse to stale turn unavailable in place" in reference
     lad = s["metrics"]["book.grouped_ladder"]["completeness_rule"]
     assert "a book that isn't fresh at build time" not in lad
     assert "whose book has stopped progressing (stale" in lad and "keeps its rows and carries the book's status beside them" in lad
     assert ("a grouped ladder whose book has stopped progressing (stale) is withheld whole, with the reason, while one whose book is delayed "
-            "or clock-unverified keeps its rows and carries the book's status beside them (`freshness`)") in readme
-    assert "relabelled, \"delayed\" past the limit by more than the clock bound, \"unverified\" within the bound of it" in readme
-    assert "is relabelled \"delayed\" or \"unverified\" (listed in `labelled`, values kept)" in readme
-    assert "(its block reads `values: withheld`, `feed_advancing: false`)" in readme
+            "or clock-unverified keeps its rows and carries the book's status beside them (`freshness`)") in reference
+    assert "relabelled, \"delayed\" past the limit by more than the clock bound, \"unverified\" within the bound of it" in reference
+    assert "is relabelled \"delayed\" or \"unverified\" (listed in `labelled`, values kept)" in reference
+    assert "(its block reads `values: withheld`, `feed_advancing: false`)" in reference
     # the schema's unverified text no longer says the context is the only family served; the serving rule is the build's
     unv = s["freshness"]["statuses"]["unverified"]
     assert "the one family" not in unv and "the only family" not in unv
@@ -903,7 +910,7 @@ def test_the_schema_and_docs_say_so():
     assert "`delayed` (source time past its limit by more than the clock bound) or `unverified` (within the bound of the limit)" in snap_doc
     assert "its block `values: withheld`, `feed_advancing: false`" in snap_doc
     assert "silent_ms" in skills["skills/hyperliquid-commentary/SKILL.md"]
-    for rel in ("README.md", "schema/metrics.v1.json", "plugin.yaml", "docs/SNAPSHOT.md"):
+    for rel in ("README.md", "docs/REFERENCE.md", "schema/metrics.v1.json", "plugin.yaml", "docs/SNAPSHOT.md"):
         assert "500 ms" in texts[rel], rel
     me = Path(__file__).read_text(encoding="utf-8")
     forbidden = ("/" + "home/", "~/" + "contest", "/" + "srv/", "/" + "mnt/")
@@ -915,7 +922,7 @@ def test_the_schema_and_docs_say_so():
     # says the implemented rule: shown under a delayed or clock-unverified label, withheld only while the values are withheld
     # (stale, a quiet feed, warming up, disconnected, stopped); the tab's lapse rule names both labels; a late node family keeps its blocks
     schema_text = texts["schema/metrics.v1.json"]
-    for rel, text in (("README.md", readme), ("docs/SNAPSHOT.md", snap_doc), ("schema/metrics.v1.json", schema_text), ("plugin.yaml", texts["plugin.yaml"]),
+    for rel, text in (("README.md", readme), ("docs/REFERENCE.md", reference), ("docs/SNAPSHOT.md", snap_doc), ("schema/metrics.v1.json", schema_text), ("plugin.yaml", texts["plugin.yaml"]),
                       ("docs/ENDPOINTS.md", docs["docs/ENDPOINTS.md"]), ("skills/hyperliquid-commentary/SKILL.md", skill)):
         for gone in ("isn't fresh at build time", "while the trades feed isn't fresh", "when those aren't fresh", "while trades aren't fresh",
                      "when trades aren't fresh", "trades not fresh", "trades freshness isn't fresh", "l2Book isn't fresh", "book isn't fresh",
@@ -929,9 +936,9 @@ def test_the_schema_and_docs_say_so():
             "to stale withholds (a field shown delayed or unverified at build is withheld once its progress age passes its max age") in snap_doc
     assert snap_doc.count("while the trades values are withheld (stale, a quiet feed, warming up, disconnected, stopped") == 3     # flow.cvd, deck.move, deck.watch
     assert "under a delayed or clock-unverified trades status they are shown, that status their label (the tab prints it beside the measurement)" in snap_doc
-    assert readme.count("withheld with the reason only while the trades values are withheld (stale, a quiet feed, warming up, disconnected, stopped)") == 2
-    assert "while those fields' values are withheld (stale, a quiet feed, warming up, disconnected, stopped), at build time and while a snapshot is served or on screen" in readme
-    assert 'relabelled "delayed" or "unverified" (past the limit by more than the clock bound, or within the bound of it), and only a field with no progress' in readme
+    assert reference.count("withheld with the reason only while the trades values are withheld (stale, a quiet feed, warming up, disconnected, stopped)") == 2
+    assert "while those fields' values are withheld (stale, a quiet feed, warming up, disconnected, stopped), at build time and while a snapshot is served or on screen" in reference
+    assert 'relabelled "delayed" or "unverified" (past the limit by more than the clock bound, or within the bound of it), and only a field with no progress' in reference
     assert "every value the build gates on a field that has lapsed to stale is withheld as the build withholds it (" in sl
     met = s["metrics"]
     for key, phrase in (("book.best_bid", "null with the reason while the fast book's values are withheld (stale, warming up, disconnected, stopped), shown under a delayed or clock-unverified status"),

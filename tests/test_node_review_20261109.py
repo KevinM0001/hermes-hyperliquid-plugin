@@ -3,7 +3,7 @@
 B2: whole-position TP/SL orders have no stated size (the feed sends sz "0" with position_tpsl true). A stops band or
     ladder cell made only of them shows its size as unknown, never 0; one that holds some says its stated size is a
     lower bound; the commentary skill tells the agent so.
-B3: the stops say the waiting-trigger set is checked against the venue only at restart (node_stops, the tab, README).
+B3: the stops say the waiting-trigger set is checked against the venue only at restart (node_stops, the tab, docs/REFERENCE.md).
 """
 
 from __future__ import annotations
@@ -71,7 +71,7 @@ def test_b2_b3_the_skill_and_the_stops_say_so():
     skill = (ROOT / "skills" / "hyperliquid-commentary" / "SKILL.md").read_text()
     assert "Always give a band's `unknown_size_orders`" in skill and "lower bound" in skill
     assert "checked against the venue only when the engine restarts" in skill
-    readme = (ROOT / "README.md").read_text()
-    assert "Checked against the venue only at restart." in readme and "never 0" in readme
+    reference = (ROOT / "docs" / "REFERENCE.md").read_text()      # the README's long form (the split of Dec 2)
+    assert "Checked against the venue only at restart." in reference and "never 0" in reference
     app = (ROOT / "dashboard" / "src" / "app.js").read_text()
     assert "Checked against the venue only at restart" in app and "whole-position)" in app

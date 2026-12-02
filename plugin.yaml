@@ -24,7 +24,7 @@ tags: [hyperliquid, markets, dashboard, read-only]
 config_schema:
   markets:
     type: list
-    default: ["BTC", "HYPE", "xyz:SP500", "xyz:XYZ100"]
+    default: ["BTC", "ETH", "SOL", "HYPE", "xyz:SP500", "xyz:XYZ100"]
     label: Markets
     description: Hyperliquid market names to follow. Each must pass the metadata check (info perpDexs + meta); unknown markets are unsupported.
   burst_min_usd:
