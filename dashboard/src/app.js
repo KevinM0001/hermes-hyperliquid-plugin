@@ -734,7 +734,7 @@
     const [open, setOpen] = useState(false);
     const boxRef = useRef(null);
     const bellRef = useRef(null);
-    function items() { return boxRef.current ? Array.prototype.slice.call(boxRef.current.querySelectorAll('[role="menuitemradio"]')) : []; }
+    function items() { return boxRef.current ? Array.prototype.slice.call(boxRef.current.querySelectorAll('[role="menuitemradio"]')).filter(function (el) { return !el.disabled; }) : []; }
     function close(refocus) {
       setOpen(false);
       if (refocus && bellRef.current) bellRef.current.focus();
@@ -789,7 +789,7 @@
               onClick: function () { props.onPick(x[0]); close(true); } },
               h("span", { className: "hd-bell-name" }, x[1]),
               h("span", { className: "hd-bell-desc" }, isCustom ? x[2] + ": " + customState : x[2])),
-            x[0] === "off" ? null : h("button", { type: "button", className: "hd-bell-play", title: "preview", "aria-label": "preview " + x[1],
+            x[0] === "off" ? null : h("button", { type: "button", className: "hd-bell-play", title: "preview", role: "menuitem", "aria-label": "preview " + x[1],
               disabled: isCustom && !props.customOk, onClick: function () { props.onPreview(x[0]); } }, "play"));
         })) : null);
   }
